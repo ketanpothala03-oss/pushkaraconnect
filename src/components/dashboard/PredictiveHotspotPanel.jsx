@@ -7,6 +7,7 @@ import {
 } from '../../utils/predictiveHotspots'
 import { GhatLeafletMap } from '../map/GhatLeafletMap'
 import { useAppState } from '../../hooks/useAppState'
+import { AI_MODEL_ID, summarizeOperationsWithAi } from '../../services/aiAssistService'
 
 const RISK_BADGE_CLASS = {
   CRITICAL: 'border-red-500 bg-red-100 text-red-950',
@@ -21,6 +22,8 @@ export function PredictiveHotspotPanel({ incidents, workers }) {
   const [domainFilter, setDomainFilter] = useState('ALL')
   const [includeHistorical, setIncludeHistorical] = useState(true)
   const [focusedGhatCode, setFocusedGhatCode] = useState('')
+  const [aiBrief, setAiBrief] = useState(null)
+  const [aiBriefLoading, setAiBriefLoading] = useState(false)
 
   const analysis = useMemo(
     () =>
@@ -56,6 +59,23 @@ export function PredictiveHotspotPanel({ incidents, workers }) {
     screenReader.speak(msg)
   }
 
+  const generateAiDispatchBrief = async () => {
+    setAiBriefLoading(true)
+    const openCount = incidents.filter(
+      (i) => i.status !== 'VERIFIED_AND_RESOLVED' && i.status !== 'REJECTED',
+    ).length
+    const criticalCount = incidents.filter(
+      (i) => i.priority === 'CRITICAL' && i.status !== 'VERIFIED_AND_RESOLVED',
+    ).length
+    const res = await summarizeOperationsWithAi({
+      stats: { total: incidents.length, open: openCount, critical: criticalCount },
+      hotspots: analysis.ghatForecasts,
+      language,
+    })
+    setAiBrief(res)
+    setAiBriefLoading(false)
+  }
+
   return (
     <section
       aria-labelledby="predictive-hotspot-heading"
@@ -85,15 +105,48 @@ export function PredictiveHotspotPanel({ incidents, workers }) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={speakForecastSummary}
-          className="flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#0f5e59] px-4 py-2 text-sm font-extrabold text-white hover:bg-[#0b4743]"
-        >
-          <Volume2 className="h-4 w-4" aria-hidden="true" />
-          <span>Speak Forecast</span>
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={speakForecastSummary}
+            className="flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#0f5e59] px-4 py-2 text-sm font-extrabold text-white hover:bg-[#0b4743]"
+          >
+            <Volume2 className="h-4 w-4" aria-hidden="true" />
+            <span>Speak Forecast</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={aiBriefLoading}
+            onClick={generateAiDispatchBrief}
+            className="flex min-h-[44px] items-center gap-2 rounded-2xl border-2 border-[#b45309] bg-amber-50 px-4 py-2 text-sm font-extrabold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+          >
+            <Sparkles className="h-4 w-4 text-[#b45309]" aria-hidden="true" />
+            <span>{aiBriefLoading ? 'Summarizing...' : 'AI Dispatch Brief'}</span>
+          </button>
+        </div>
       </div>
+
+      {aiBrief?.reply && (
+        <div className="space-y-2 rounded-2xl border-2 border-teal-300 bg-teal-50/70 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-black uppercase text-[#0b3f3c]">
+              AI Dispatch Brief • {AI_MODEL_ID} ({aiBrief.fallback ? 'Demo Fallback' : 'OpenRouter Live'})
+            </span>
+            <button
+              type="button"
+              onClick={() => screenReader.speak(aiBrief.reply)}
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-teal-400 bg-white px-3 py-1 text-xs font-extrabold text-teal-950 hover:bg-teal-100"
+            >
+              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Read Brief</span>
+            </button>
+          </div>
+          <p className="whitespace-pre-line text-sm font-semibold leading-relaxed text-stone-900">
+            {aiBrief.reply}
+          </p>
+        </div>
+      )}
 
       {/* Controls: Peak Period + Domain + Baseline Switch (No Dropdowns) */}
       <div className="space-y-3 rounded-2xl border border-stone-200 bg-[#fdfaf4] p-4">

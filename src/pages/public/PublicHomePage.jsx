@@ -9,6 +9,7 @@ import {
   QrCode,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Volume2,
 } from 'lucide-react'
 import { useAppState } from '../../hooks/useAppState'
@@ -156,6 +157,21 @@ export function PublicHomePage() {
                 >
                   <Volume2 className="h-4 w-4 shrink-0 text-teal-800" aria-hidden="true" />
                   <span>{text.listenScreen}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('pushkaralu:open-ai-helper'))}
+                  className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 px-4 py-2 text-sm font-extrabold text-amber-950 hover:bg-amber-100"
+                >
+                  <Sparkles className="h-4 w-4 shrink-0 text-[#b45309]" aria-hidden="true" />
+                  <span>
+                    {language === 'te'
+                      ? 'AI సహాయకుడిని అడగండి'
+                      : language === 'hi'
+                        ? 'AI सहायक से पूछें'
+                        : 'Ask AI Guide'}
+                  </span>
                 </button>
               </div>
             </div>

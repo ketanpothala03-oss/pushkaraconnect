@@ -1,7 +1,357 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-export default defineConfig({
-  plugins: [react(), tailwindcss()],
+const OPENROUTER_MODEL = 'meta/muse-ember-1.1:free'
+const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
+
+const ALLOWED_CATEGORIES = new Set([
+  'toilet-cleaning',
+  'toilet-overflow',
+  'garbage-accumulation',
+  'drinking-water-shortage',
+  'water-leakage',
+  'food-distribution',
+  'barricade-damage',
+  'blocked-passage',
+  'lighting-electrical',
+  'accessibility-help',
+  'wheelchair-assistance',
+  'stretcher-assistance',
+  'medical-emergency',
+  'ambulance-assistance',
+  'infrastructure-repair',
+])
+
+const ALLOWED_PRIORITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'])
+const IMAGE_DATA_URL_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i
+
+function sanitizeText(value, maxLen = 800) {
+  return String(value ?? '')
+    .replace(/[<>]/g, '')
+    .trim()
+    .slice(0, maxLen)
+}
+
+function isSafeImageDataUrl(value) {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 500_000 &&
+    IMAGE_DATA_URL_REGEX.test(value.trim())
+  )
+}
+
+function languageName(code) {
+  if (code === 'te') return 'natural conversational Andhra/Godavari Telugu'
+  if (code === 'hi') return 'clear polite everyday Hindi'
+  return 'clear friendly Indian English'
+}
+
+function parseJsonObject(raw) {
+  const trimmed = String(raw || '').trim()
+  const start = trimmed.indexOf('{')
+  const end = trimmed.lastIndexOf('}')
+  if (start === -1 || end <= start) return null
+  try {
+    return JSON.parse(trimmed.slice(start, end + 1))
+  } catch {
+    return null
+  }
+}
+
+function attachAiMiddleware(middlewares, env) {
+  middlewares.use('/api/ai-assist', async (req, res, next) => {
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204
+      res.end()
+      return
+    }
+    if (req.method !== 'POST') {
+      next()
+      return
+    }
+
+    const sendJson = (status, payload) => {
+      res.statusCode = status
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify(payload))
+    }
+
+    try {
+      const chunks = []
+      let totalBytes = 0
+      for await (const chunk of req) {
+        totalBytes += chunk.length
+        if (totalBytes > 1_200_000) {
+          sendJson(413, { error: 'Payload too large' })
+          return
+        }
+        chunks.push(chunk)
+      }
+
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+      const action = sanitizeText(body?.action, 40)
+      const language = ['en', 'te', 'hi'].includes(body?.language) ? body.language : 'en'
+      const apiKey = env.OPENROUTER_API_KEY || process.env.OPENROUTER_API_KEY || ''
+
+      if (!apiKey || apiKey.includes('your-openrouter')) {
+        sendJson(200, {
+          configured: false,
+          fallback: true,
+          model: OPENROUTER_MODEL,
+        })
+        return
+      }
+
+      const ghatName = sanitizeText(body?.ghatContext?.ghatName || 'Godavari Pushkar Ghat', 120)
+      const ghatCode = sanitizeText(body?.ghatContext?.ghatCode || 'GH-001', 24)
+      const zoneName = sanitizeText(body?.ghatContext?.zoneName || '', 80)
+
+      let messages = []
+      let maxTokens = 1800
+      let temperature = 0.25
+
+      if (action === 'ask_assistant') {
+        const question = sanitizeText(body?.question, 700)
+        const hasImage = isSafeImageDataUrl(body?.imageDataUrl)
+        if (!question && !hasImage) {
+          sendJson(400, { error: 'question or image is required' })
+          return
+        }
+
+        const historyItems = Array.isArray(body?.history)
+          ? body.history
+              .slice(-4)
+              .filter((m) => (m?.role === 'user' || m?.role === 'assistant') && m?.text)
+              .map((m) => ({
+                role: String(m.role),
+                content: sanitizeText(m.text, 400),
+              }))
+          : []
+
+        const userParts = [
+          {
+            type: 'text',
+            text: question || 'Describe what you see in this ghat photo and guide the pilgrim.',
+          },
+        ]
+        if (hasImage) {
+          userParts.push({ type: 'image_url', image_url: { url: body.imageDataUrl.trim() } })
+        }
+
+        messages = [
+          {
+            role: 'system',
+            content:
+              `You are the Pushkaralu Connect Pilgrim Help Assistant for Godavari Pushkaralu 2027 (demonstration prototype). ` +
+              `Respond warmly and concisely in ${languageName(language)} (under 85 words). ` +
+              `The visitor is near ${ghatCode} (${ghatName}${zoneName ? `, ${zoneName}` : ''}). ` +
+              `Guide them using Pushkaralu Connect screens: Scan QR (/scan), Report a Problem (/report), Track a Report (/track), Ghat Map & Facilities (/directory), Feedback (/feedback), or Emergency Help 112 (/emergency). ` +
+              `If medical urgency or danger is mentioned, clearly advise calling 112 or 108 immediately. Never invent government partnerships or unverified facts.`,
+          },
+          ...historyItems,
+          { role: 'user', content: hasImage ? userParts : userParts[0].text },
+        ]
+      } else if (action === 'triage_report') {
+        const description = sanitizeText(body?.description, 800)
+        const hasImage = isSafeImageDataUrl(body?.imageDataUrl)
+
+        if (!description && !hasImage) {
+          sendJson(400, { error: 'Provide description text or a valid image for triage.' })
+          return
+        }
+
+        temperature = 0.1
+        maxTokens = 1600
+        const userParts = [
+          {
+            type: 'text',
+            text:
+              `Location: ${ghatCode} (${ghatName}). Reply Language: ${languageName(language)}.\n` +
+              `Visitor description: "${description || 'Inspect attached photograph only.'}"\n\n` +
+              `Pick the single best categoryId strictly from: ${Array.from(ALLOWED_CATEGORIES).join(', ')}.\n` +
+              `Pick priority strictly from: CRITICAL, HIGH, MEDIUM, LOW.\n` +
+              `Return ONLY valid JSON: {"categoryId":"...","priority":"...","reason":"short 1-sentence reason in requested language"}.`,
+          },
+        ]
+        if (hasImage) {
+          userParts.push({ type: 'image_url', image_url: { url: body.imageDataUrl.trim() } })
+        }
+        messages = [
+          {
+            role: 'system',
+            content:
+              'You classify public festival safety, sanitation, drinking water, medical, and infrastructure incident reports accurately into JSON.',
+          },
+          { role: 'user', content: userParts },
+        ]
+      } else if (action === 'summarize_operations') {
+        const statsText = sanitizeText(JSON.stringify(body?.stats ?? {}), 900)
+        const hotspotsText = sanitizeText(JSON.stringify(body?.hotspots ?? []), 1400)
+        messages = [
+          {
+            role: 'system',
+            content:
+              `You are an operations coordinator analyst for Pushkaralu Connect. ` +
+              `Reply in ${languageName(language)} with 3 crisp actionable bullet points (under 110 words) highlighting critical emergencies, rising hotspot ghats, and worker allocation next steps using only the provided telemetry.`,
+          },
+          {
+            role: 'user',
+            content: `Metrics: ${statsText}\nRising Hotspots: ${hotspotsText}`,
+          },
+        ]
+      } else if (action === 'explain_status') {
+        const code = sanitizeText(body?.incidentCode, 40)
+        const status = sanitizeText(body?.statusLabel || body?.status, 80)
+        const category = sanitizeText(body?.categoryTitle, 100)
+        const place = sanitizeText(body?.place, 140)
+        messages = [
+          {
+            role: 'system',
+            content:
+              `Explain this incident's live status gently and clearly for an elderly pilgrim in ${languageName(language)} (2 short sentences, under 60 words). Do not claim official government agency action.`,
+          },
+          {
+            role: 'user',
+            content: `Incident ${code} for "${category}" at ${place} has status "${status}". Explain what this stage means and what happens next.`,
+          },
+        ]
+      } else if (action === 'advise_incident') {
+        const stage = sanitizeText(body?.stage || 'COORDINATOR', 30)
+        const incidentSummary = sanitizeText(body?.incidentSummary, 900)
+        const hasBefore = isSafeImageDataUrl(body?.beforeImageDataUrl)
+        const hasAfter = isSafeImageDataUrl(body?.afterImageDataUrl)
+        const userParts = [
+          {
+            type: 'text',
+            text:
+              stage === 'SUPERVISOR'
+                ? `Role: Zone Supervisor inspecting work evidence. Details: ${incidentSummary}. Give 3 concise verification checks in ${languageName(language)} (under 85 words). Never tell them to bypass photo inspection.`
+                : `Role: District Coordinator assigning field response. Details: ${incidentSummary}. Give 3 concise operational/safety actions in ${languageName(language)} (under 85 words).`,
+          },
+        ]
+        if (hasBefore) userParts.push({ type: 'image_url', image_url: { url: body.beforeImageDataUrl.trim() } })
+        if (hasAfter) userParts.push({ type: 'image_url', image_url: { url: body.afterImageDataUrl.trim() } })
+        messages = [
+          {
+            role: 'system',
+            content:
+              'You assist Pushkaralu Connect operations staff with crisp safety and verification checklists.',
+          },
+          { role: 'user', content: hasBefore || hasAfter ? userParts : userParts[0].text },
+        ]
+      } else if (action === 'summarize_feedback') {
+        const entriesText = sanitizeText(JSON.stringify(body?.entries ?? []), 1800)
+        messages = [
+          {
+            role: 'system',
+            content:
+              `Summarize visitor app feedback for administrators in ${languageName(language)} in 3 concise bullet points (top praise, top improvement request, urgent follow-up if any, under 100 words). Use only the provided entries.`,
+          },
+          { role: 'user', content: `Feedback entries: ${entriesText}` },
+        ]
+      } else {
+        sendJson(400, { error: 'Unsupported action' })
+        return
+      }
+
+      const upstream = await fetch(OPENROUTER_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': env.VITE_PUBLIC_APP_URL || 'https://pushkaralu.app',
+          'X-Title': 'Pushkaralu Connect',
+        },
+        body: JSON.stringify({
+          model: OPENROUTER_MODEL,
+          messages,
+          temperature,
+          max_tokens: maxTokens,
+          reasoning: { effort: 'low' },
+        }),
+      })
+
+      if (!upstream.ok) {
+        sendJson(502, {
+          configured: true,
+          fallback: true,
+          model: OPENROUTER_MODEL,
+          error: `OpenRouter upstream returned ${upstream.status}`,
+        })
+        return
+      }
+
+      const data = await upstream.json()
+      const content = sanitizeText(data?.choices?.[0]?.message?.content || '', 1200)
+
+      if (!content) {
+        sendJson(200, {
+          configured: true,
+          fallback: true,
+          model: OPENROUTER_MODEL,
+          error: 'Model returned empty content; falling back safely.',
+        })
+        return
+      }
+
+      if (action === 'triage_report') {
+        const parsed = parseJsonObject(content)
+        if (!parsed || !ALLOWED_CATEGORIES.has(String(parsed?.categoryId || ''))) {
+          sendJson(200, {
+            configured: true,
+            fallback: true,
+            model: OPENROUTER_MODEL,
+            error: 'Unstructured triage output; falling back safely.',
+          })
+          return
+        }
+        const categoryId = String(parsed.categoryId)
+        const priority = ALLOWED_PRIORITIES.has(String(parsed?.priority || ''))
+          ? String(parsed.priority)
+          : 'MEDIUM'
+        const reason = sanitizeText(parsed?.reason || content, 240)
+
+        sendJson(200, {
+          configured: true,
+          fallback: false,
+          model: OPENROUTER_MODEL,
+          triage: { categoryId, priority, reason },
+        })
+        return
+      }
+
+      sendJson(200, {
+        configured: true,
+        fallback: false,
+        model: OPENROUTER_MODEL,
+        reply: content,
+      })
+    } catch (err) {
+      sendJson(500, {
+        error: err instanceof Error ? err.message : 'Unexpected proxy error',
+      })
+    }
+  })
+}
+
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '')
+
+  return {
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: 'openrouter-ai-assist-proxy',
+        configureServer(server) {
+          attachAiMiddleware(server.middlewares, env)
+        },
+        configurePreviewServer(server) {
+          attachAiMiddleware(server.middlewares, env)
+        },
+      },
+    ],
+  }
 })

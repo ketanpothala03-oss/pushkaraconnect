@@ -5,6 +5,7 @@ import { getPageAnnouncement, resolveVoiceContext } from './utils/voiceAnnouncem
 import { AccessibilityAudioBar } from './components/common/AccessibilityAudioBar'
 import { AppHeader } from './components/common/AppHeader'
 import { OfflineBanner } from './components/common/OfflineBanner'
+import { PilgrimAiHelper } from './components/common/PilgrimAiHelper'
 import { RoleGuard } from './components/common/RoleGuard'
 import { ROLES } from './services/authService'
 import { PublicHomePage } from './pages/public/PublicHomePage'
@@ -257,6 +258,8 @@ function AppLayout() {
           </div>
         </div>
       </footer>
+
+      <PilgrimAiHelper />
     </div>
   )
 }

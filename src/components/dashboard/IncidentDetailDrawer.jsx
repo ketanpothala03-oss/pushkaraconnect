@@ -1,5 +1,15 @@
-import { useState } from 'react'
-import { AlertTriangle, CheckCircle2, CopyCheck, ShieldAlert, TrendingUp, UserCheck, UserMinus } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CopyCheck,
+  ShieldAlert,
+  Sparkles,
+  TrendingUp,
+  UserCheck,
+  UserMinus,
+} from 'lucide-react'
+import { AI_MODEL_ID, adviseIncidentActionWithAi } from '../../services/aiAssistService'
 import { DEPARTMENTS } from '../../utils/mockSeedData'
 import {
   findPotentialDuplicates,
@@ -27,6 +37,12 @@ export function IncidentDetailDrawer({
   onReject,
 }) {
   const [finalNotes, setFinalNotes] = useState('')
+  const [aiAdvice, setAiAdvice] = useState(null)
+  const [advising, setAdvising] = useState(false)
+
+  useEffect(() => {
+    setAiAdvice(null)
+  }, [incident?.id])
 
   if (!incident) {
     return (
@@ -94,9 +110,38 @@ export function IncidentDetailDrawer({
 
       {/* Description & Evidence Photo */}
       <div className="space-y-3 rounded-2xl bg-stone-50 p-4">
-        <div className="text-xs font-extrabold uppercase text-stone-500">
-          Reported Description & Evidence
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-extrabold uppercase text-stone-500">
+            Reported Description & Evidence
+          </div>
+          <button
+            type="button"
+            disabled={advising}
+            onClick={async () => {
+              setAdvising(true)
+              const res = await adviseIncidentActionWithAi({
+                incident,
+                stage: 'COORDINATOR',
+                language,
+              })
+              setAiAdvice(res)
+              setAdvising(false)
+            }}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border-2 border-[#0f5e59] bg-teal-50 px-3 py-1 text-xs font-extrabold text-teal-950 hover:bg-teal-100 disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-[#0f5e59]" aria-hidden="true" />
+            <span>{advising ? 'Analyzing...' : 'AI Field Advice'}</span>
+          </button>
         </div>
+
+        {aiAdvice?.reply && (
+          <div className="rounded-xl border border-teal-300 bg-white p-3 text-xs sm:text-sm font-semibold text-stone-900 space-y-1">
+            <div className="text-[11px] font-black uppercase text-[#0f5e59]">
+              Coordinator Advisory • {AI_MODEL_ID} ({aiAdvice.fallback ? 'Demo' : 'OpenRouter Live'})
+            </div>
+            <p className="whitespace-pre-line leading-relaxed">{aiAdvice.reply}</p>
+          </div>
+        )}
         <p className="text-sm font-medium text-stone-900">
           {incident.description || 'No written description provided.'}
         </p>

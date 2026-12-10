@@ -235,3 +235,18 @@ section[id] {
     outline: 2px solid Highlight;
   }
 }
+
+/* Native Top-Layer Modal for Pilgrim AI Help Assistant */
+.ai-helper-dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  max-width: none;
+  max-height: none;
+  background: transparent;
+}
+
+.ai-helper-dialog::backdrop {
+  background: rgba(11, 63, 60, 0.56);
+  backdrop-filter: blur(2px);
+}

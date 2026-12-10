@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { CheckCircle2, MessageSquareHeart, Star, Trash2 } from 'lucide-react'
+import { CheckCircle2, MessageSquareHeart, Sparkles, Star, Trash2 } from 'lucide-react'
+import { AI_MODEL_ID, summarizeFeedbackWithAi } from '../../services/aiAssistService'
 import {
   deleteFeedbackEntry,
   FEEDBACK_STATUSES,
@@ -24,6 +25,8 @@ export function FeedbackManagementSection({
   const [searchText, setSearchText] = useState('')
   const [draftNotes, setDraftNotes] = useState({})
   const [confirmDeleteId, setConfirmDeleteId] = useState('')
+  const [aiDigest, setAiDigest] = useState(null)
+  const [digestLoading, setDigestLoading] = useState(false)
 
   const filteredFeedback = useMemo(() => {
     const q = searchText.trim().toLowerCase()
@@ -86,7 +89,7 @@ export function FeedbackManagementSection({
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2 text-xs font-black">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-black">
           <span className="rounded-xl bg-stone-100 px-3 py-1.5 text-stone-900">
             Total: {counts.total}
           </span>
@@ -99,8 +102,33 @@ export function FeedbackManagementSection({
           <span className="rounded-xl bg-emerald-100 px-3 py-1.5 text-emerald-950">
             Resolved: {counts.resolved}
           </span>
+          <button
+            type="button"
+            disabled={digestLoading || feedbackEntries.length === 0}
+            onClick={async () => {
+              setDigestLoading(true)
+              const res = await summarizeFeedbackWithAi({ entries: feedbackEntries, language: 'en' })
+              setAiDigest(res)
+              setDigestLoading(false)
+            }}
+            className="flex min-h-[38px] items-center gap-1.5 rounded-xl border-2 border-[#b45309] bg-amber-50 px-3 py-1 text-xs font-extrabold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-[#b45309]" aria-hidden="true" />
+            <span>{digestLoading ? 'Analyzing...' : 'AI Feedback Insights'}</span>
+          </button>
         </div>
       </div>
+
+      {aiDigest?.reply && (
+        <div className="rounded-2xl border-2 border-teal-300 bg-teal-50/70 p-4 space-y-1">
+          <div className="text-xs font-black uppercase text-[#0b3f3c]">
+            Feedback Summary • {AI_MODEL_ID} ({aiDigest.fallback ? 'Demo' : 'OpenRouter Live'})
+          </div>
+          <p className="whitespace-pre-line text-sm font-semibold text-stone-900">
+            {aiDigest.reply}
+          </p>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="space-y-2.5 rounded-2xl border border-stone-200 bg-[#fdfaf4] p-3.5">

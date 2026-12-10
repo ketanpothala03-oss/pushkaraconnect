@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Search, Volume2 } from 'lucide-react'
+import { Search, Sparkles, Volume2 } from 'lucide-react'
 import { useAppState } from '../../hooks/useAppState'
 import {
   findIncidentByTokenOrCode,
   getMySavedTokens,
 } from '../../services/incidentService'
+import { AI_MODEL_ID, explainIncidentStatusWithAi } from '../../services/aiAssistService'
 import { getCategoryCopy } from '../../utils/i18n'
 import { StatusBadge, PriorityBadge } from '../../components/common/StatusBadge'
 
@@ -25,6 +26,8 @@ export function TrackComplaintPage() {
     searchParams.get('token') ? findIncidentByTokenOrCode(searchParams.get('token')) : null,
   )
   const [searched, setSearched] = useState(Boolean(searchParams.get('token')))
+  const [aiExplain, setAiExplain] = useState(null)
+  const [explaining, setExplaining] = useState(false)
   const savedTokens = getMySavedTokens()
 
   const liveIncident = foundIncident
@@ -38,6 +41,25 @@ export function TrackComplaintPage() {
     setSearched(true)
     const match = findIncidentByTokenOrCode(val)
     setFoundIncident(match)
+    setAiExplain(null)
+  }
+
+  const handleExplainStatus = async () => {
+    if (!liveIncident) return
+    setExplaining(true)
+    const statusText = text.statusLabels?.[liveIncident.status] || liveIncident.status
+    const copy = getCategoryCopy(liveIncident.category, language)
+    const res = await explainIncidentStatusWithAi({
+      incident: liveIncident,
+      statusLabel: statusText,
+      categoryTitle: copy.title,
+      language,
+    })
+    setAiExplain(res)
+    setExplaining(false)
+    if (screenReader.speakOnTap && res?.reply) {
+      screenReader.speak(res.reply)
+    }
   }
 
   const handleReadStatus = () => {
@@ -165,8 +187,44 @@ export function TrackComplaintPage() {
                 <Volume2 className="h-4 w-4" />
                 <span>{text.trackPage.hearStatus}</span>
               </button>
+              <button
+                type="button"
+                disabled={explaining}
+                onClick={handleExplainStatus}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-xl border-2 border-[#b45309] bg-amber-50 px-3.5 py-2 text-sm font-extrabold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+              >
+                <Sparkles className="h-4 w-4 text-[#b45309]" aria-hidden="true" />
+                <span>
+                  {explaining
+                    ? '...'
+                    : language === 'te'
+                      ? 'AI వివరణ'
+                      : language === 'hi'
+                        ? 'AI सरल जानकारी'
+                        : 'AI Explain Status'}
+                </span>
+              </button>
             </div>
           </div>
+
+          {aiExplain?.reply && (
+            <div className="space-y-2 rounded-2xl border-2 border-teal-300 bg-teal-50/80 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-black text-[#0b3f3c]">
+                  {AI_MODEL_ID} ({aiExplain.fallback ? 'Demo Smart Mode' : 'OpenRouter Live'})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => screenReader.speak(aiExplain.reply)}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-teal-400 bg-white px-2.5 py-1 text-xs font-extrabold text-teal-950"
+                >
+                  <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{text.trackPage.hearStatus}</span>
+                </button>
+              </div>
+              <p className="text-sm sm:text-base font-medium text-stone-900">{aiExplain.reply}</p>
+            </div>
+          )}
 
           {/* Visual 5-Stage Progress Bar */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">

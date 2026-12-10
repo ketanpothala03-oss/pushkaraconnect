@@ -1,6 +1,19 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { Camera, CheckCircle2, MapPin, Mic, MicOff, QrCode, Send, ShieldCheck, UserCheck, Volume2 } from 'lucide-react'
+import {
+  Camera,
+  CheckCircle2,
+  MapPin,
+  Mic,
+  MicOff,
+  QrCode,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  Volume2,
+} from 'lucide-react'
+import { AI_MODEL_ID, triageIncidentWithAi } from '../../services/aiAssistService'
 import { useAppState } from '../../hooks/useAppState'
 import { useVoiceInput } from '../../hooks/useVoiceInput'
 import { CategoryPictureGrid } from '../../components/reporting/CategoryPictureGrid'
@@ -81,6 +94,8 @@ export function ReportIncidentPage({
   const [photoDataUrl, setPhotoDataUrl] = useState(null)
   const [photoStatus, setPhotoStatus] = useState('')
   const [photoError, setPhotoError] = useState('')
+  const [aiTriaging, setAiTriaging] = useState(false)
+  const [aiSuggestion, setAiSuggestion] = useState(null)
   const [formError, setFormError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [submittedIncident, setSubmittedIncident] = useState(null)
@@ -142,6 +157,29 @@ export function ReportIncidentPage({
     selectedFacility?.facilityName ||
     activeGhatResolution.hierarchy?.reportingPoint ||
     text.generalGhatArea
+
+  const handleSmartSuggest = async () => {
+    if (!description.trim() && !photoDataUrl) return
+    setAiTriaging(true)
+    const res = await triageIncidentWithAi({
+      description,
+      imageDataUrl: photoDataUrl || '',
+      language,
+      ghatContext: {
+        ghatCode: activeGhatResolution.ghat?.ghatCode,
+        ghatName: activeGhatResolution.ghat?.name,
+      },
+    })
+    setAiTriaging(false)
+    if (res?.triage?.categoryId) {
+      setSelectedCategory(res.triage.categoryId)
+      setFormError('')
+      setAiSuggestion(res)
+      if (screenReader.speakOnTap && res.triage.reason) {
+        screenReader.speak(res.triage.reason)
+      }
+    }
+  }
 
   const handleSubmit = (event) => {
     event.preventDefault()
@@ -544,6 +582,48 @@ export function ReportIncidentPage({
           <div className="text-xs font-extrabold text-teal-800">{photoStatus}</div>
         )}
         {photoError && <p className="text-sm font-bold text-red-700">{photoError}</p>}
+
+        {/* Smart AI Category Triage (meta/muse-ember-1.1:free) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-teal-200 bg-teal-50/70 p-3">
+          <div className="text-xs font-bold text-teal-950">
+            <span className="font-black">
+              {language === 'te'
+                ? 'స్మార్ట్ సమస్య గుర్తింపు'
+                : language === 'hi'
+                  ? 'स्मार्ट श्रेणी सुझाव'
+                  : 'Smart Category Helper'}
+            </span>{' '}
+            <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-black text-teal-900 border border-teal-200">
+              {AI_MODEL_ID}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={aiTriaging || (!description.trim() && !photoDataUrl)}
+            onClick={handleSmartSuggest}
+            className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0f5e59] px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-[#0b4743] disabled:opacity-45"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+            <span>
+              {aiTriaging
+                ? '...'
+                : language === 'te'
+                  ? 'సమస్య ఎంచుకోండి'
+                  : language === 'hi'
+                    ? 'श्रेणी चुनें'
+                    : 'Smart Pick Category'}
+            </span>
+          </button>
+        </div>
+
+        {aiSuggestion?.triage && (
+          <div className="rounded-2xl border-2 border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs sm:text-sm font-bold text-emerald-950">
+            <span className="mr-2 rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-black uppercase text-white">
+              {aiSuggestion.triage.priority}
+            </span>
+            {aiSuggestion.triage.reason}
+          </div>
+        )}
         {photoDataUrl && (
           <div className="flex items-center gap-3">
             <img
