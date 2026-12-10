@@ -1,6 +1,6 @@
-import { Volume2, VolumeX, Type, Eye, Sparkles } from 'lucide-react'
+import { Volume2, VolumeX, Type, Eye, Sparkles, RotateCcw, Pause, Play } from 'lucide-react'
 import { useAppState } from '../../hooks/useAppState'
-import { SUPPORTED_LANGUAGES } from '../../utils/i18n'
+import { getUiText, SUPPORTED_LANGUAGES } from '../../utils/i18n'
 
 export function AccessibilityAudioBar({ currentScreenKey = 'home' }) {
   const {
@@ -17,51 +17,91 @@ export function AccessibilityAudioBar({ currentScreenKey = 'home' }) {
 
   const handleToggleReadScreen = () => {
     if (screenReader.isSpeaking) {
+      screenReader.setAutoReadScreen(false)
       screenReader.stop()
     } else {
+      screenReader.setAutoReadScreen(true)
       readCurrentScreen(currentScreenKey)
     }
   }
 
+  const handleLanguageChange = (nextLang) => {
+    screenReader.stop()
+    setLanguage(nextLang)
+    const nextText = getUiText(nextLang)
+    if (screenReader.speakOnTap || screenReader.autoReadScreen) {
+      screenReader.speak(nextText.spokenMessages.languageGreeting, {
+        audioKey: 'language_greeting',
+        overrideLang: nextLang,
+      })
+    }
+  }
+
   return (
-    <div
-      className="sticky top-0 z-40 border-b-2 border-amber-300 bg-amber-50/95 backdrop-blur shadow-sm"
-      role="region"
-      aria-label="Audio and Accessibility Controls"
-    >
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-4">
-        {/* Primary Read-Aloud Screen Button with Picture */}
+    <div className="border-b-2 border-amber-300/90 bg-[#fdf6e7] shadow-xs">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-6">
+        {/* Primary Play / Pause / Replay / Stop Controls */}
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleToggleReadScreen}
-            className={`flex min-h-[52px] items-center gap-2.5 rounded-2xl border-2 px-3.5 py-2 text-left font-bold shadow-sm transition active:scale-[0.98] ${
+            className={`flex min-h-[48px] items-center gap-2 rounded-2xl border-2 px-3.5 py-1.5 text-left font-bold shadow-sm transition active:scale-[0.98] ${
               screenReader.isSpeaking
-                ? 'border-red-600 bg-red-600 text-white animate-pulse'
-                : 'border-teal-700 bg-teal-700 text-white hover:bg-teal-800'
+                ? 'border-red-700 bg-red-700 text-white'
+                : 'border-[#0f5e59] bg-[#0f5e59] text-white hover:bg-[#0b4743]'
             }`}
           >
             <img
               src="/images/buttons/audio-listen.svg"
               alt=""
-              className="h-9 w-9 rounded-xl bg-white p-0.5 object-contain shrink-0"
+              className="h-8 w-8 rounded-xl bg-white p-0.5 object-contain shrink-0"
             />
-            <span className="flex items-center gap-1.5 text-base leading-tight">
+            <span className="flex items-center gap-1.5 text-sm sm:text-base leading-tight">
               {screenReader.isSpeaking ? (
                 <>
-                  <VolumeX className="h-5 w-5 shrink-0" />
+                  <VolumeX className="h-4 w-4 shrink-0" />
                   <span>{text.stopListening}</span>
                 </>
               ) : (
                 <>
-                  <Volume2 className="h-5 w-5 shrink-0" />
+                  <Volume2 className="h-4 w-4 shrink-0" />
                   <span>{text.listenScreen}</span>
                 </>
               )}
             </span>
           </button>
 
-          {/* Voice Speed Control */}
+          {screenReader.isSpeaking && (
+            <button
+              type="button"
+              onClick={screenReader.isPaused ? screenReader.resume : screenReader.pause}
+              className="flex min-h-[48px] items-center gap-1.5 rounded-xl border-2 border-amber-500 bg-white px-3 py-1.5 text-sm font-extrabold text-stone-900 hover:bg-amber-50"
+            >
+              {screenReader.isPaused ? (
+                <>
+                  <Play className="h-4 w-4 text-teal-800" />
+                  <span>{text.resumeVoice}</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="h-4 w-4 text-amber-800" />
+                  <span>{text.pauseVoice}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {screenReader.canReplay && !screenReader.isSpeaking && (
+            <button
+              type="button"
+              onClick={screenReader.replay}
+              className="flex min-h-[48px] items-center gap-1.5 rounded-xl border-2 border-teal-400 bg-white px-3 py-1.5 text-sm font-extrabold text-teal-950 hover:bg-teal-50"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>{text.replayVoice}</span>
+            </button>
+          )}
+
           {screenReader.supported && (
             <button
               type="button"
@@ -75,7 +115,6 @@ export function AccessibilityAudioBar({ currentScreenKey = 'home' }) {
             </button>
           )}
 
-          {/* Speak on Tap Toggle */}
           {screenReader.supported && (
             <button
               type="button"
@@ -83,7 +122,9 @@ export function AccessibilityAudioBar({ currentScreenKey = 'home' }) {
                 const next = !screenReader.speakOnTap
                 screenReader.setSpeakOnTap(next)
                 if (next) {
-                  screenReader.speak(text.speakOnTap)
+                  screenReader.speak(text.spokenMessages.speakButtonsOn, {
+                    audioKey: 'speak_buttons_on',
+                  })
                 }
               }}
               aria-pressed={screenReader.speakOnTap}
@@ -123,28 +164,34 @@ export function AccessibilityAudioBar({ currentScreenKey = 'home' }) {
             type="button"
             onClick={() => setHighContrast((v) => !v)}
             aria-pressed={highContrast}
+            aria-label={text.contrastBtn}
             className={`min-h-[48px] rounded-xl border-2 px-3 py-1.5 text-sm font-bold transition ${
               highContrast
                 ? 'border-stone-950 bg-stone-950 text-white'
                 : 'border-stone-300 bg-white text-stone-800 hover:bg-stone-100'
             }`}
-            title="High Contrast Mode"
+            title={text.contrastBtn}
           >
             <span className="flex items-center gap-1">
               <Eye className="h-4 w-4" />
-              <span className="hidden sm:inline">Contrast</span>
+              <span className="hidden sm:inline">{text.contrastBtn}</span>
             </span>
           </button>
 
-          <div className="flex items-center rounded-xl border-2 border-stone-300 bg-white p-0.5">
+          <div
+            role="group"
+            aria-label="Language selection"
+            className="flex items-center rounded-xl border-2 border-stone-300 bg-white p-0.5 shadow-2xs"
+          >
             {SUPPORTED_LANGUAGES.map((lang) => (
               <button
                 key={lang.code}
                 type="button"
-                onClick={() => setLanguage(lang.code)}
-                className={`min-h-[42px] rounded-lg px-2.5 py-1 text-sm font-extrabold transition ${
+                aria-pressed={language === lang.code}
+                onClick={() => handleLanguageChange(lang.code)}
+                className={`min-h-[42px] rounded-lg px-3 py-1 text-sm font-extrabold transition ${
                   language === lang.code
-                    ? 'bg-orange-700 text-white shadow-sm'
+                    ? 'bg-[#b45309] text-white shadow-sm'
                     : 'text-stone-700 hover:bg-stone-100'
                 }`}
               >
@@ -155,12 +202,23 @@ export function AccessibilityAudioBar({ currentScreenKey = 'home' }) {
         </div>
       </div>
 
-      {/* Live spoken-caption strip so hearing-impaired or elderly users can read what is spoken */}
-      {screenReader.isSpeaking && screenReader.currentText && (
-        <div className="border-t border-teal-200 bg-teal-900 px-4 py-2 text-sm font-medium text-teal-50">
-          <div className="mx-auto flex max-w-6xl items-center gap-2">
-            <Volume2 className="h-4 w-4 shrink-0 text-amber-300" />
-            <span className="line-clamp-2">{screenReader.currentText}</span>
+      {/* Live spoken-caption & screen-reader live region */}
+      {(screenReader.isSpeaking || screenReader.currentText) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-t border-teal-200 bg-[#0b3f3c] px-4 py-2 text-sm font-medium text-teal-50"
+        >
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <Volume2 className="h-4 w-4 shrink-0 text-amber-300" />
+              <span className="line-clamp-2">{screenReader.currentText}</span>
+            </div>
+            {screenReader.activeVoiceLabel && (
+              <span className="shrink-0 rounded-full bg-teal-900 px-2.5 py-0.5 text-[11px] font-bold text-amber-200">
+                {screenReader.activeVoiceLabel}
+              </span>
+            )}
           </div>
         </div>
       )}

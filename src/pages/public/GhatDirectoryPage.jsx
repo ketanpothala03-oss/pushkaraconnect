@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { MapPin, Volume2 } from 'lucide-react'
 import { useAppState } from '../../hooks/useAppState'
@@ -26,15 +26,9 @@ const IMAGE_BY_TYPE = {
 }
 
 export function GhatDirectoryPage() {
-  const { resolvedGhat, text, screenReader, readCurrentScreen } = useAppState()
+  const { resolvedGhat, text, readCurrentScreen } = useAppState()
   const [filterType, setFilterType] = useState('ALL')
   const navigate = useNavigate()
-
-  useEffect(() => {
-    if (screenReader.autoReadScreen) {
-      readCurrentScreen('directory')
-    }
-  }, [screenReader.autoReadScreen, readCurrentScreen])
 
   const filteredFacilities = resolvedGhat.facilities.filter((f) => {
     if (filterType === 'ALL') return true
@@ -79,7 +73,7 @@ export function GhatDirectoryPage() {
                 : 'border-stone-300 bg-white text-stone-800 hover:bg-teal-50'
             }`}
           >
-            {f.label}
+            {text.facilityFilters?.[f.id] || f.label}
           </button>
         ))}
       </div>

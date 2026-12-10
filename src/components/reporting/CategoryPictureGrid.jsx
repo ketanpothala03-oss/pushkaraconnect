@@ -5,16 +5,16 @@ import { INCIDENT_CATEGORIES } from '../../utils/routingRules'
 import { PictureButton } from '../common/PictureButton'
 
 const GROUP_FILTERS = [
-  { id: 'all', label: 'All Problems', emoji: '✨' },
-  { id: 'emergency', label: 'Emergency', emoji: '🚑' },
-  { id: 'utilities', label: 'Water & Lights', emoji: '💧' },
-  { id: 'sanitation', label: 'Toilets & Waste', emoji: '🧼' },
-  { id: 'accessibility', label: 'Elderly Help', emoji: '♿' },
-  { id: 'crowd', label: 'Crowd & Gates', emoji: '🚧' },
+  { id: 'all', emoji: '✨' },
+  { id: 'emergency', emoji: '🚑' },
+  { id: 'utilities', emoji: '💧' },
+  { id: 'sanitation', emoji: '🧼' },
+  { id: 'accessibility', emoji: '♿' },
+  { id: 'crowd', emoji: '🚧' },
 ]
 
 export function CategoryPictureGrid({ selectedCategory, onSelect }) {
-  const { language } = useAppState()
+  const { language, text } = useAppState()
   const [groupFilter, setGroupFilter] = useState('all')
 
   const visibleCategories =
@@ -24,7 +24,7 @@ export function CategoryPictureGrid({ selectedCategory, onSelect }) {
 
   return (
     <div className="space-y-4">
-      {/* Simple Filter Pills */}
+      {/* Localized Filter Pills */}
       <div className="flex flex-wrap gap-2">
         {GROUP_FILTERS.map((filter) => (
           <button
@@ -38,7 +38,7 @@ export function CategoryPictureGrid({ selectedCategory, onSelect }) {
             }`}
           >
             <span className="mr-1.5">{filter.emoji}</span>
-            {filter.label}
+            {text.groupFilters?.[filter.id] || filter.id}
           </button>
         ))}
       </div>
@@ -53,10 +53,11 @@ export function CategoryPictureGrid({ selectedCategory, onSelect }) {
               image={category.image}
               title={copy.title}
               subtitle={copy.hint}
-              badge={category.isEmergency ? 'URGENT P0' : null}
+              badge={category.isEmergency ? text.urgentBadge : null}
               tone={category.tone}
               selected={selectedCategory === category.id}
               speechText={`${copy.title}. ${copy.hint}`}
+              audioKey={`cat_${category.id}`}
               onClick={() => onSelect(category.id)}
             />
           )

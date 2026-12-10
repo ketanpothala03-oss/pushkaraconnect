@@ -5,12 +5,21 @@ import { getCategoryCopy } from '../../utils/i18n'
 import { StatusBadge, PriorityBadge } from '../common/StatusBadge'
 
 export function TrackingReceipt({ incident, onReportAnother }) {
-  const { language, screenReader } = useAppState()
+  const { language, text, screenReader } = useAppState()
   const copy = getCategoryCopy(incident.category, language)
+  const localizedStatus = text.statusLabels?.[incident.status] || incident.status
 
   const handleReadTicket = () => {
-    const spoken = `Your report has been received. Incident ID is ${incident.incidentCode}. Tracking code is ${incident.trackingToken}. Location is ${incident.ghatName}, ${incident.facilityName}. Routed to ${incident.departmentName}. Current status is ${incident.status}.`
-    screenReader.speak(spoken)
+    const spoken =
+      language === 'te'
+        ? `${text.spokenMessages.reportSubmitted} మీ ట్రాకింగ్ నంబర్ ${incident.trackingToken}. ప్రస్తుతం స్థితి ${localizedStatus}.`
+        : language === 'hi'
+          ? `${text.spokenMessages.reportSubmitted} आपका ट्रैकिंग कोड ${incident.trackingToken} है। वर्तमान स्थिति ${localizedStatus} है।`
+          : `Your report has been received. Incident ID is ${incident.incidentCode}. Tracking code is ${incident.trackingToken}. Location is ${incident.ghatName}, ${incident.facilityName}. Current status is ${localizedStatus}.`
+
+    screenReader.speak(spoken, {
+      fallbackAudioKey: 'report_submitted',
+    })
   }
 
   return (
@@ -22,10 +31,10 @@ export function TrackingReceipt({ incident, onReportAnother }) {
           </div>
           <div>
             <h2 className="text-2xl font-extrabold text-stone-950">
-              Report Sent Successfully!
+              {text.receipt.title}
             </h2>
             <p className="text-base font-medium text-stone-700">
-              No account needed. Save or listen to your tracking code below.
+              {text.receipt.subtitle}
             </p>
           </div>
         </div>
@@ -36,30 +45,36 @@ export function TrackingReceipt({ incident, onReportAnother }) {
           className="flex min-h-[48px] items-center gap-2 rounded-2xl bg-teal-700 px-4 py-2 font-bold text-white hover:bg-teal-800"
         >
           <Volume2 className="h-5 w-5" />
-          <span>Read Receipt Aloud</span>
+          <span>{text.receipt.readReceipt}</span>
         </button>
       </div>
 
       <div className="mt-6 grid grid-cols-1 gap-4 rounded-2xl border-2 border-stone-200 bg-stone-50 p-4 sm:grid-cols-2">
         <div>
-          <div className="text-xs font-bold uppercase text-stone-500">Incident ID</div>
+          <div className="text-xs font-bold uppercase text-stone-500">
+            {text.receipt.incidentId}
+          </div>
           <div className="text-xl font-black text-stone-950">{incident.incidentCode}</div>
         </div>
         <div>
           <div className="text-xs font-bold uppercase text-stone-500">
-            Secure Tracking Token
+            {text.receipt.trackingToken}
           </div>
           <div className="text-xl font-black text-orange-800">{incident.trackingToken}</div>
         </div>
         <div>
-          <div className="text-xs font-bold uppercase text-stone-500">Ghat & Facility</div>
+          <div className="text-xs font-bold uppercase text-stone-500">
+            {text.receipt.ghatFacility}
+          </div>
           <div className="text-base font-bold text-stone-900">
             {incident.ghatName} ({incident.ghatCode})
           </div>
           <div className="text-sm font-medium text-stone-700">{incident.facilityName}</div>
         </div>
         <div>
-          <div className="text-xs font-bold uppercase text-stone-500">Category & Routing</div>
+          <div className="text-xs font-bold uppercase text-stone-500">
+            {text.receipt.categoryRouting}
+          </div>
           <div className="text-base font-bold text-stone-900">{copy.title}</div>
           <div className="text-sm font-semibold text-teal-800">{incident.departmentName}</div>
         </div>
@@ -73,13 +88,10 @@ export function TrackingReceipt({ incident, onReportAnother }) {
         </div>
       </div>
 
-      {incident.priority === 'P0' && (
+      {incident.priority === 'CRITICAL' && (
         <div className="mt-4 flex items-center gap-3 rounded-2xl border-2 border-red-400 bg-red-50 p-4 text-red-950">
           <ShieldCheck className="h-6 w-6 shrink-0 text-red-700" />
-          <div className="text-sm font-bold">
-            Escalated immediately to the Medical Response Operator. For life-threatening emergencies, please also dial{' '}
-            <a href="tel:112" className="underline font-black">112</a>.
-          </div>
+          <div className="text-sm font-bold">{text.receipt.p0Notice}</div>
         </div>
       )}
 
@@ -88,7 +100,7 @@ export function TrackingReceipt({ incident, onReportAnother }) {
           to={`/track?token=${encodeURIComponent(incident.trackingToken)}`}
           className="flex min-h-[52px] items-center justify-center rounded-2xl bg-orange-700 px-6 py-3 text-base font-extrabold text-white hover:bg-orange-800"
         >
-          Track Live Progress
+          {text.receipt.trackProgress}
         </Link>
         {onReportAnother && (
           <button
@@ -96,7 +108,7 @@ export function TrackingReceipt({ incident, onReportAnother }) {
             onClick={onReportAnother}
             className="flex min-h-[52px] items-center justify-center rounded-2xl border-2 border-stone-300 bg-white px-6 py-3 text-base font-extrabold text-stone-900 hover:bg-stone-100"
           >
-            Report Another Problem
+            {text.receipt.reportAnother}
           </button>
         )}
       </div>

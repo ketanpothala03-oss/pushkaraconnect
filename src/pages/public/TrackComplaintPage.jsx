@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Search, Volume2 } from 'lucide-react'
 import { useAppState } from '../../hooks/useAppState'
@@ -9,7 +9,13 @@ import {
 import { getCategoryCopy } from '../../utils/i18n'
 import { StatusBadge, PriorityBadge } from '../../components/common/StatusBadge'
 
-const LIFECYCLE_STEPS = ['NEW', 'VERIFIED', 'ASSIGNED', 'IN_PROGRESS', 'RESOLVED']
+const LIFECYCLE_STEPS = [
+  'SUBMITTED',
+  'UNDER_REVIEW',
+  'ASSIGNED',
+  'WORK_IN_PROGRESS',
+  'VERIFIED_AND_RESOLVED',
+]
 
 export function TrackComplaintPage() {
   const [searchParams] = useSearchParams()
@@ -21,13 +27,6 @@ export function TrackComplaintPage() {
   const [searched, setSearched] = useState(Boolean(searchParams.get('token')))
   const savedTokens = getMySavedTokens()
 
-  useEffect(() => {
-    if (screenReader.autoReadScreen) {
-      readCurrentScreen('track')
-    }
-  }, [screenReader.autoReadScreen, readCurrentScreen])
-
-  // Keep found incident fresh if updated in real time
   const liveIncident = foundIncident
     ? incidents.find((inc) => inc.id === foundIncident.id) || foundIncident
     : null
@@ -44,9 +43,21 @@ export function TrackComplaintPage() {
   const handleReadStatus = () => {
     if (!liveIncident) return
     const copy = getCategoryCopy(liveIncident.category, language)
-    screenReader.speak(
-      `Report ${liveIncident.incidentCode} for ${copy.title} at ${liveIncident.ghatName}. Current status is ${liveIncident.status}. Assigned department is ${liveIncident.departmentName}.`,
-    )
+    const statusText = text.statusLabels?.[liveIncident.status] || liveIncident.status
+    const summary = text.spokenMessages.statusSummary
+      .replace('{code}', liveIncident.incidentCode)
+      .replace('{status}', statusText)
+
+    let spoken = `${summary} (${copy.title} at ${liveIncident.ghatName}).`
+    if (language === 'te') {
+      spoken = `${summary} ఇది ${copy.title} కోసం ${liveIncident.ghatName} వద్ద నమోదు అయింది.`
+    } else if (language === 'hi') {
+      spoken = `${summary} यह रिपोर्ट ${copy.title} के लिए ${liveIncident.ghatName} पर दर्ज की गई है।`
+    }
+
+    screenReader.speak(spoken, {
+      fallbackAudioKey: 'track_intro',
+    })
   }
 
   return (
@@ -90,7 +101,7 @@ export function TrackComplaintPage() {
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Enter Tracking Code (e.g. TRK-8492-A7) or PK-2027-1001"
+          placeholder={text.trackPage.placeholder}
           className="min-h-[54px] flex-1 rounded-2xl border-2 border-stone-300 px-4 text-lg font-bold text-stone-950"
         />
         <button
@@ -98,22 +109,17 @@ export function TrackComplaintPage() {
           className="flex min-h-[54px] items-center justify-center gap-2 rounded-2xl bg-orange-700 px-7 py-3 text-base font-extrabold text-white hover:bg-orange-800"
         >
           <Search className="h-5 w-5" />
-          <span>Check Status</span>
+          <span>{text.trackPage.checkBtn}</span>
         </button>
       </form>
 
       {/* Quick Tokens Saved on Device + Demo Tokens */}
       <div className="rounded-3xl border border-stone-200 bg-white p-4">
         <div className="text-xs font-extrabold uppercase text-stone-500">
-          {savedTokens.length > 0
-            ? 'Your Recent Reports on This Phone'
-            : 'Tap a Demo Tracking Code to Preview'}
+          {savedTokens.length > 0 ? text.trackPage.recentTitle : text.trackPage.demoTitle}
         </div>
         <div className="mt-2 flex flex-wrap gap-2">
-          {(savedTokens.length > 0
-            ? savedTokens
-            : incidents.slice(0, 3)
-          ).map((item) => (
+          {(savedTokens.length > 0 ? savedTokens : incidents.slice(0, 3)).map((item) => (
             <button
               key={item.trackingToken}
               type="button"
@@ -129,7 +135,7 @@ export function TrackComplaintPage() {
       {/* Result Card */}
       {searched && !liveIncident && (
         <div className="rounded-3xl border-2 border-amber-300 bg-amber-50 p-6 text-center font-bold text-amber-950">
-          No report matched "{query}". Please check the tracking token or Incident ID.
+          {text.trackPage.notFound}
         </div>
       )}
 
@@ -157,7 +163,7 @@ export function TrackComplaintPage() {
                 className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-sm font-bold text-white"
               >
                 <Volume2 className="h-4 w-4" />
-                <span>Hear Status</span>
+                <span>{text.trackPage.hearStatus}</span>
               </button>
             </div>
           </div>
@@ -168,8 +174,7 @@ export function TrackComplaintPage() {
               const currentIdx = LIFECYCLE_STEPS.indexOf(liveIncident.status)
               const stageIdx = LIFECYCLE_STEPS.indexOf(stage)
               const reached =
-                liveIncident.status === 'RESOLVED' ||
-                liveIncident.status === 'CLOSED' ||
+                liveIncident.status === 'VERIFIED_AND_RESOLVED' ||
                 (currentIdx >= 0 && stageIdx <= currentIdx)
               return (
                 <div
@@ -180,7 +185,7 @@ export function TrackComplaintPage() {
                       : 'border-stone-200 bg-stone-50 text-stone-500'
                   }`}
                 >
-                  {stage.replace('_', ' ')}
+                  {text.statusLabels?.[stage] || stage.replace('_', ' ')}
                 </div>
               )
             })}
@@ -189,7 +194,7 @@ export function TrackComplaintPage() {
           {/* Timeline */}
           <div className="space-y-2">
             <h3 className="text-sm font-extrabold uppercase text-stone-600">
-              Updates History
+              {text.trackPage.updatesHistory}
             </h3>
             {(liveIncident.history || []).map((entry, idx) => (
               <div
@@ -197,7 +202,7 @@ export function TrackComplaintPage() {
                 className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-sm"
               >
                 <div className="flex justify-between font-extrabold text-stone-900">
-                  <span>{entry.newStatus}</span>
+                  <span>{text.statusLabels?.[entry.newStatus] || entry.newStatus}</span>
                   <span className="text-xs text-stone-500">
                     {new Date(entry.timestamp).toLocaleTimeString()}
                   </span>

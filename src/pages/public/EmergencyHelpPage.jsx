@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { PhoneCall, Volume2, AlertOctagon } from 'lucide-react'
 import { useAppState } from '../../hooks/useAppState'
 import { PictureButton } from '../../components/common/PictureButton'
 import { TrackingReceipt } from '../../components/reporting/TrackingReceipt'
+import { getCategoryCopy } from '../../utils/i18n'
 
 export function EmergencyHelpPage() {
   const {
     text,
+    language,
     resolvedGhat,
     activeQr,
     submitIncidentOnline,
@@ -16,15 +18,11 @@ export function EmergencyHelpPage() {
   } = useAppState()
   const [createdEmergency, setCreatedEmergency] = useState(null)
 
-  useEffect(() => {
-    if (screenReader.autoReadScreen) {
-      readCurrentScreen('emergency')
-    }
-  }, [screenReader.autoReadScreen, readCurrentScreen])
-
   const sendUrgentAlert = (categoryId, label) => {
     if (!offlineQueue.isOnline) {
-      screenReader.speak(text.offlineEmergencyWarning)
+      screenReader.speak(text.offlineEmergencyWarning, {
+        audioKey: 'offline_emergency',
+      })
       return
     }
     const created = submitIncidentOnline({
@@ -39,14 +37,19 @@ export function EmergencyHelpPage() {
       longitude: resolvedGhat.ghat.longitude,
       category: categoryId,
       description: `Urgent ${label} requested via 1-tap Emergency screen.`,
-      priority: 'P0',
+      priority: 'CRITICAL',
       sourceQr: activeQr,
     })
     setCreatedEmergency(created)
-    screenReader.speak(
-      `Urgent medical alert sent to ${resolvedGhat.ghat.name} control room. For immediate ambulance, also dial 1 1 2.`,
-    )
+    screenReader.speak(text.spokenMessages.emergencySent, {
+      audioKey: 'emergency_sent',
+      fallbackAudioKey: 'emergency_sent',
+    })
   }
+
+  const medCopy = getCategoryCopy('medical-emergency', language)
+  const strCopy = getCategoryCopy('stretcher-assistance', language)
+  const ambCopy = getCategoryCopy('ambulance-assistance', language)
 
   return (
     <div className="space-y-6">
@@ -80,7 +83,7 @@ export function EmergencyHelpPage() {
           </div>
         )}
 
-        {/* Direct 112 Call Button */}
+        {/* Direct 112 & 108 Call Buttons */}
         <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <a
             href="tel:112"
@@ -94,7 +97,7 @@ export function EmergencyHelpPage() {
             <div>
               <div className="text-xl font-black">{text.call112}</div>
               <div className="text-sm font-bold text-red-100">
-                National Emergency Ambulance & Police
+                112
               </div>
             </div>
             <PhoneCall className="ml-auto h-7 w-7 shrink-0" />
@@ -110,7 +113,7 @@ export function EmergencyHelpPage() {
               className="h-14 w-14 rounded-2xl"
             />
             <div>
-              <div className="text-xl font-black">Call 108 Ambulance</div>
+              <div className="text-xl font-black">{text.call108}</div>
               <div className="text-sm font-bold text-stone-700">
                 {resolvedGhat.ghat.name} ({resolvedGhat.ghat.ghatCode})
               </div>
@@ -128,35 +131,38 @@ export function EmergencyHelpPage() {
       ) : (
         <div className="space-y-3 rounded-3xl border-2 border-stone-200 bg-white p-5">
           <h2 className="text-xl font-black text-stone-950">
-            1-Tap Ghat Medical Coordinator Alert
+            {resolvedGhat.ghat.name} ({resolvedGhat.ghat.ghatCode})
           </h2>
-          <p className="text-sm font-medium text-stone-700">
-            Sends your exact location ({resolvedGhat.ghat.name}) to the ghat medical tent right away.
-          </p>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <PictureButton
               image="/images/buttons/medical.svg"
-              title="Medical Doctor / First Aid"
-              subtitle="Someone fell sick or got hurt"
-              badge="P0 URGENT"
+              title={medCopy.title}
+              subtitle={medCopy.hint}
+              badge={text.urgentBadge}
               tone="red"
+              audioKey="cat_medical-emergency"
+              speechText={`${medCopy.title}. ${medCopy.hint}`}
               onClick={() => sendUrgentAlert('medical-emergency', 'Medical Emergency')}
             />
             <PictureButton
               image="/images/buttons/accessibility.svg"
-              title="Need Stretcher Now"
-              subtitle="Patient cannot walk"
-              badge="P0 URGENT"
+              title={strCopy.title}
+              subtitle={strCopy.hint}
+              badge={text.urgentBadge}
               tone="red"
+              audioKey="cat_stretcher-assistance"
+              speechText={`${strCopy.title}. ${strCopy.hint}`}
               onClick={() => sendUrgentAlert('stretcher-assistance', 'Stretcher')}
             />
             <PictureButton
               image="/images/buttons/medical.svg"
-              title="Ambulance Access Help"
-              subtitle="Guide ambulance to our ghat spot"
-              badge="P0 URGENT"
+              title={ambCopy.title}
+              subtitle={ambCopy.hint}
+              badge={text.urgentBadge}
               tone="red"
+              audioKey="cat_ambulance-assistance"
+              speechText={`${ambCopy.title}. ${ambCopy.hint}`}
               onClick={() => sendUrgentAlert('ambulance-assistance', 'Ambulance')}
             />
           </div>

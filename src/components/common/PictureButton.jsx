@@ -14,6 +14,7 @@ export function PictureButton({
   selected = false,
   onClick,
   speechText,
+  audioKey,
   className = '',
   size = 'md',
 }) {
@@ -33,21 +34,21 @@ export function PictureButton({
 
   const handleMainClick = () => {
     if (screenReader.speakOnTap && (speechText || title)) {
-      screenReader.speak(speechText || `${title}. ${subtitle || ''}`)
+      screenReader.speak(speechText || `${title}. ${subtitle || ''}`, { audioKey })
     }
     onClick?.()
   }
 
   const handleSpeakClick = (event) => {
     event.stopPropagation()
-    screenReader.speak(speechText || `${title}. ${subtitle || ''}`)
+    screenReader.speak(speechText || `${title}. ${subtitle || ''}`, { audioKey })
   }
 
   const imgSize = size === 'lg' ? 'h-20 w-20 sm:h-24 sm:w-24' : 'h-16 w-16 sm:h-20 sm:w-20'
 
   return (
-    <div
-      className={`relative flex items-stretch rounded-3xl border-2 transition-all shadow-sm ${
+    <article
+      className={`card-interactive relative flex items-stretch rounded-3xl border-2 shadow-sm ${
         selected
           ? 'border-orange-700 bg-orange-100 ring-4 ring-orange-300'
           : toneStyles[tone] || toneStyles.stone
@@ -64,6 +65,7 @@ export function PictureButton({
             alt=""
             className={`${imgSize} object-cover`}
             loading="lazy"
+            decoding="async"
           />
         </div>
         <div className="min-w-0 flex-1">
@@ -92,9 +94,9 @@ export function PictureButton({
           title={`Hear "${title}"`}
           className="absolute right-3 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full border-2 border-teal-700 bg-white text-teal-800 shadow-sm transition hover:bg-teal-700 hover:text-white active:scale-95"
         >
-          <Volume2 className="h-5 w-5" />
+          <Volume2 className="h-5 w-5" aria-hidden="true" />
         </button>
       )}
-    </div>
+    </article>
   )
 }

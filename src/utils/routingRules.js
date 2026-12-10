@@ -1,6 +1,6 @@
 /**
- * Incident categories, department routing, priority rules, lifecycle transitions,
- * duplicate detection, and worker recommendation scoring per architecture.md.
+ * Incident categories, department routing, 4-level priority rules,
+ * 12-stage lifecycle transitions, duplicate detection, and resource scoring.
  */
 
 export const INCIDENT_CATEGORIES = [
@@ -8,7 +8,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'toilet-cleaning',
     departmentCode: 'SANITATION',
     departmentName: 'Sanitation Department',
-    defaultPriority: 'P3',
+    defaultPriority: 'LOW',
     image: '/images/buttons/toilet.svg',
     tone: 'teal',
     group: 'sanitation',
@@ -17,7 +17,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'toilet-overflow',
     departmentCode: 'SANITATION',
     departmentName: 'Sanitation Department',
-    defaultPriority: 'P1',
+    defaultPriority: 'HIGH',
     image: '/images/buttons/toilet.svg',
     tone: 'teal',
     group: 'sanitation',
@@ -26,7 +26,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'garbage-accumulation',
     departmentCode: 'WASTE',
     departmentName: 'Waste Management Team',
-    defaultPriority: 'P2',
+    defaultPriority: 'MEDIUM',
     image: '/images/buttons/garbage.svg',
     tone: 'emerald',
     group: 'sanitation',
@@ -35,7 +35,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'drinking-water-shortage',
     departmentCode: 'WATER',
     departmentName: 'Water Supply Department',
-    defaultPriority: 'P2',
+    defaultPriority: 'HIGH',
     image: '/images/buttons/water.svg',
     tone: 'sky',
     group: 'utilities',
@@ -44,7 +44,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'water-leakage',
     departmentCode: 'WATER',
     departmentName: 'Water Supply Department',
-    defaultPriority: 'P2',
+    defaultPriority: 'MEDIUM',
     image: '/images/buttons/water.svg',
     tone: 'sky',
     group: 'utilities',
@@ -53,7 +53,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'food-distribution',
     departmentCode: 'FOOD',
     departmentName: 'Food & Distribution Team',
-    defaultPriority: 'P3',
+    defaultPriority: 'LOW',
     image: '/images/buttons/facilities.svg',
     tone: 'amber',
     group: 'utilities',
@@ -62,7 +62,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'barricade-damage',
     departmentCode: 'CROWD',
     departmentName: 'Crowd Management Team',
-    defaultPriority: 'P2',
+    defaultPriority: 'HIGH',
     image: '/images/buttons/crowd.svg',
     tone: 'amber',
     group: 'crowd',
@@ -71,7 +71,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'blocked-passage',
     departmentCode: 'MAINTENANCE',
     departmentName: 'Maintenance Team',
-    defaultPriority: 'P1',
+    defaultPriority: 'HIGH',
     image: '/images/buttons/crowd.svg',
     tone: 'orange',
     group: 'crowd',
@@ -80,7 +80,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'lighting-electrical',
     departmentCode: 'ELECTRICAL',
     departmentName: 'Electrical Maintenance',
-    defaultPriority: 'P2',
+    defaultPriority: 'MEDIUM',
     image: '/images/buttons/facilities.svg',
     tone: 'amber',
     group: 'utilities',
@@ -89,7 +89,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'accessibility-help',
     departmentCode: 'ACCESSIBILITY',
     departmentName: 'Accessibility Assistance Team',
-    defaultPriority: 'P2',
+    defaultPriority: 'MEDIUM',
     image: '/images/buttons/accessibility.svg',
     tone: 'blue',
     group: 'accessibility',
@@ -98,7 +98,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'wheelchair-assistance',
     departmentCode: 'ACCESSIBILITY',
     departmentName: 'Accessibility Assistance Team',
-    defaultPriority: 'P2',
+    defaultPriority: 'MEDIUM',
     image: '/images/buttons/accessibility.svg',
     tone: 'blue',
     group: 'accessibility',
@@ -107,7 +107,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'stretcher-assistance',
     departmentCode: 'MEDICAL',
     departmentName: 'Medical Assistance Team',
-    defaultPriority: 'P0',
+    defaultPriority: 'CRITICAL',
     image: '/images/buttons/medical.svg',
     tone: 'red',
     group: 'emergency',
@@ -117,7 +117,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'medical-emergency',
     departmentCode: 'MEDICAL',
     departmentName: 'Authorized Medical Response Team',
-    defaultPriority: 'P0',
+    defaultPriority: 'CRITICAL',
     image: '/images/buttons/medical.svg',
     tone: 'red',
     group: 'emergency',
@@ -127,7 +127,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'ambulance-assistance',
     departmentCode: 'MEDICAL',
     departmentName: 'Authorized Medical Response Team',
-    defaultPriority: 'P0',
+    defaultPriority: 'CRITICAL',
     image: '/images/buttons/medical.svg',
     tone: 'red',
     group: 'emergency',
@@ -137,7 +137,7 @@ export const INCIDENT_CATEGORIES = [
     id: 'infrastructure-repair',
     departmentCode: 'MAINTENANCE',
     departmentName: 'Repair & Maintenance Team',
-    defaultPriority: 'P3',
+    defaultPriority: 'LOW',
     image: '/images/buttons/report-help.svg',
     tone: 'stone',
     group: 'utilities',
@@ -149,61 +149,86 @@ export const CATEGORY_BY_ID = Object.fromEntries(
 )
 
 export const PRIORITY_LEVELS = {
-  P0: {
-    code: 'P0',
-    label: 'Emergency',
+  CRITICAL: {
+    code: 'CRITICAL',
+    label: 'Critical',
     markerColor: '#dc2626',
     badgeClass: 'bg-red-100 text-red-900 border-red-400',
   },
-  P1: {
-    code: 'P1',
-    label: 'Critical',
+  HIGH: {
+    code: 'HIGH',
+    label: 'High',
     markerColor: '#ea580c',
     badgeClass: 'bg-orange-100 text-orange-900 border-orange-400',
   },
-  P2: {
-    code: 'P2',
-    label: 'High',
+  MEDIUM: {
+    code: 'MEDIUM',
+    label: 'Medium',
     markerColor: '#eab308',
     badgeClass: 'bg-amber-100 text-amber-900 border-amber-400',
   },
-  P3: {
-    code: 'P3',
-    label: 'Normal',
+  LOW: {
+    code: 'LOW',
+    label: 'Low',
     markerColor: '#ca8a04',
     badgeClass: 'bg-yellow-50 text-yellow-900 border-yellow-300',
   },
 }
 
+export function normalizePriority(priority) {
+  const legacyMap = {
+    P0: 'CRITICAL',
+    P1: 'HIGH',
+    P2: 'MEDIUM',
+    P3: 'LOW',
+  }
+  const upper = String(priority || 'LOW').toUpperCase()
+  return PRIORITY_LEVELS[upper] ? upper : legacyMap[upper] || 'LOW'
+}
+
 export const INCIDENT_STATUSES = [
-  'NEW',
+  'SUBMITTED',
   'UNDER_REVIEW',
-  'VERIFIED',
   'ASSIGNED',
-  'ACCEPTED',
-  'IN_PROGRESS',
-  'RESOLVED',
-  'CLOSED',
-  'REJECTED',
-  'DUPLICATE',
+  'ACCEPTED_BY_SUPERVISOR',
+  'ASSIGNED_TO_WORKER',
+  'WORK_IN_PROGRESS',
+  'WORK_COMPLETED',
+  'AWAITING_SUPERVISOR_VERIFICATION',
+  'AWAITING_COORDINATOR_VERIFICATION',
+  'REWORK_REQUIRED',
+  'VERIFIED_AND_RESOLVED',
   'ESCALATED',
-  'REOPENED',
+  'DUPLICATE',
+  'REJECTED',
 ]
 
 export function getMarkerColorForIncident(incident) {
-  if (incident.status === 'RESOLVED' || incident.status === 'CLOSED') {
-    return '#16a34a' // Green: Resolved
+  const priority = normalizePriority(incident.priority)
+  const status = incident.status
+
+  if (status === 'VERIFIED_AND_RESOLVED' || status === 'RESOLVED' || status === 'CLOSED') {
+    return '#16a34a' // Green: Verified and Resolved
   }
-  if (incident.status === 'ASSIGNED' || incident.status === 'ACCEPTED' || incident.status === 'IN_PROGRESS') {
-    return '#2563eb' // Blue: Assigned or in progress
+  if (
+    status === 'ASSIGNED' ||
+    status === 'ACCEPTED_BY_SUPERVISOR' ||
+    status === 'ASSIGNED_TO_WORKER' ||
+    status === 'WORK_IN_PROGRESS' ||
+    status === 'WORK_COMPLETED' ||
+    status === 'AWAITING_SUPERVISOR_VERIFICATION' ||
+    status === 'AWAITING_COORDINATOR_VERIFICATION' ||
+    status === 'IN_PROGRESS'
+  ) {
+    return '#2563eb' // Blue: Assigned / In Progress / Awaiting Verification
   }
-  if (incident.priority === 'P0' || incident.status === 'ESCALATED') {
-    return '#dc2626' // Red: Emergency or critical
+  if (priority === 'CRITICAL' || status === 'ESCALATED') {
+    return '#dc2626' // Red: Critical or Escalated
   }
-  if (incident.priority === 'P1' || incident.priority === 'P2') {
-    return '#ea580c' // Orange: High priority
+  if (priority === 'HIGH' || priority === 'MEDIUM' || status === 'REWORK_REQUIRED') {
+    return '#ea580c' // Orange: High/Medium/Rework
   }
-  return '#eab308' // Yellow: Normal pending incident
+  return '#eab308' // Yellow: Submitted / Low
 }
 
 export function suggestRoutingForCategory(categoryId) {
@@ -212,7 +237,7 @@ export function suggestRoutingForCategory(categoryId) {
     return {
       departmentCode: 'MAINTENANCE',
       departmentName: 'Repair & Maintenance Team',
-      priority: 'P3',
+      priority: 'LOW',
       isEmergency: false,
     }
   }
@@ -224,16 +249,12 @@ export function suggestRoutingForCategory(categoryId) {
   }
 }
 
-/**
- * Finds potential duplicates among active incidents (Section 11):
- * same ghat + same category (and higher confidence if same facility or close submission time).
- */
 export function findPotentialDuplicates(targetIncident, allIncidents) {
   const targetTime = new Date(targetIncident.submittedAt).getTime()
   return allIncidents
     .filter((other) => {
       if (other.id === targetIncident.id) return false
-      if (other.status === 'REJECTED' || other.status === 'CLOSED') return false
+      if (other.status === 'REJECTED' || other.status === 'VERIFIED_AND_RESOLVED') return false
       if (other.ghatCode !== targetIncident.ghatCode) return false
       if (other.category !== targetIncident.category) return false
       const diffMinutes = Math.abs(targetTime - new Date(other.submittedAt).getTime()) / 60000
@@ -247,15 +268,41 @@ export function findPotentialDuplicates(targetIncident, allIncidents) {
       return {
         ...other,
         matchReason: sameFacility
-          ? 'Same ghat, facility & category'
+          ? 'Same ghat, reporting point & category'
           : 'Same ghat, category & recent time window',
       }
     })
 }
 
-/**
- * Ranks workers & volunteers by availability, department fit, zone proximity, and workload (Section 7).
- */
+export function rankSupervisorsForIncident(incident, supervisors) {
+  const routing = suggestRoutingForCategory(incident.category)
+  const targetDepartment = incident.departmentCode || routing.departmentCode
+
+  return supervisors
+    .map((sup) => {
+      let score = 0
+      const reasons = []
+
+      if (sup.departmentCodes.includes(targetDepartment)) {
+        score += 45
+        reasons.push('Department match')
+      }
+      if (sup.ghatCode === incident.ghatCode) {
+        score += 25
+        reasons.push(`Assigned to ${sup.ghatCode}`)
+      }
+      score -= (sup.pendingTasks || 0) * 6
+      reasons.push(`${sup.pendingTasks || 0} pending tasks`)
+
+      return {
+        ...sup,
+        matchScore: score,
+        matchReasons: reasons,
+      }
+    })
+    .sort((a, b) => b.matchScore - a.matchScore)
+}
+
 export function rankWorkersForIncident(incident, workers) {
   const routing = suggestRoutingForCategory(incident.category)
   const targetDepartment = incident.departmentCode || routing.departmentCode
@@ -287,7 +334,6 @@ export function rankWorkersForIncident(incident, workers) {
         reasons.push('Support volunteer')
       }
 
-      // Volunteers must not be auto-recommended for emergency medical procedures (Section 9)
       if (routing.isEmergency && worker.role === 'Volunteer' && !worker.skills.includes('First Aid')) {
         score -= 60
       }
@@ -310,4 +356,37 @@ export function rankWorkersForIncident(incident, workers) {
       }
     })
     .sort((a, b) => b.matchScore - a.matchScore)
+}
+
+/**
+ * Identifies recurring problem hotspots (Section 12B) across ghat/zone/category pairs.
+ */
+export function findRecurringHotspots(incidents) {
+  const groups = new Map()
+
+  incidents.forEach((inc) => {
+    if (inc.status === 'REJECTED') return
+    const key = `${inc.ghatCode}__${inc.zoneCode || 'ZA'}__${inc.category}`
+    const existing = groups.get(key)
+    if (existing) {
+      existing.count += 1
+      existing.incidentCodes.push(inc.incidentCode)
+    } else {
+      groups.set(key, {
+        key,
+        ghatCode: inc.ghatCode,
+        ghatName: inc.ghatName,
+        zoneCode: inc.zoneCode || 'ZA',
+        zoneName: inc.zoneName || 'Zone A',
+        category: inc.category,
+        departmentName: inc.departmentName,
+        count: 1,
+        incidentCodes: [inc.incidentCode],
+      })
+    }
+  })
+
+  return Array.from(groups.values())
+    .filter((entry) => entry.count >= 2)
+    .sort((a, b) => b.count - a.count)
 }

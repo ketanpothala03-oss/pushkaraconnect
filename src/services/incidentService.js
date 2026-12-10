@@ -1,20 +1,46 @@
 /**
- * Incident CRUD, tracking, verification, duplicate linking & emergency escalation service.
+ * Incident CRUD, 12-stage lifecycle, escalation, duplicate linking & notifications.
  */
 
-import { INITIAL_INCIDENTS } from '../utils/mockSeedData'
-import { suggestRoutingForCategory } from '../utils/routingRules'
-import { emitRealtimeEvent } from './notificationService'
+import { INITIAL_INCIDENTS } from '../utils/mockSeedData.js'
+import { normalizePriority, suggestRoutingForCategory } from '../utils/routingRules.js'
+import { sanitizeTextInput } from '../utils/qrParser.js'
+import { createNotification, emitRealtimeEvent } from './notificationService.js'
 
-const STORAGE_KEY = 'pushkaralu_incidents_v1'
+const STORAGE_KEY = 'pushkaralu_incidents_v2'
 const MY_TOKENS_KEY = 'pushkaralu_my_tokens_v1'
+let memoryIncidents = null
+
+function normalizeLegacyIncident(inc) {
+  const statusMap = {
+    NEW: 'SUBMITTED',
+    VERIFIED: 'UNDER_REVIEW',
+    ACCEPTED: 'ACCEPTED_BY_SUPERVISOR',
+    IN_PROGRESS: 'WORK_IN_PROGRESS',
+    RESOLVED: 'VERIFIED_AND_RESOLVED',
+    CLOSED: 'VERIFIED_AND_RESOLVED',
+  }
+  return {
+    ...inc,
+    priority: normalizePriority(inc.priority),
+    status: statusMap[inc.status] || inc.status || 'SUBMITTED',
+  }
+}
 
 function loadIncidents() {
+  if (typeof localStorage === 'undefined') {
+    if (!memoryIncidents) {
+      memoryIncidents = [...INITIAL_INCIDENTS]
+    }
+    return memoryIncidents
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map(normalizeLegacyIncident)
+      }
     }
   } catch {
     // Fallback to seed data
@@ -24,7 +50,10 @@ function loadIncidents() {
 }
 
 function saveIncidents(incidents) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(incidents))
+  memoryIncidents = incidents
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(incidents))
+  }
   emitRealtimeEvent({ type: 'INCIDENTS_UPDATED', count: incidents.length })
 }
 
@@ -35,6 +64,7 @@ export function getAllIncidents() {
 }
 
 export function getMySavedTokens() {
+  if (typeof localStorage === 'undefined') return []
   try {
     const raw = localStorage.getItem(MY_TOKENS_KEY)
     return raw ? JSON.parse(raw) : []
@@ -44,6 +74,7 @@ export function getMySavedTokens() {
 }
 
 function saveMyToken(incident) {
+  if (typeof localStorage === 'undefined') return
   try {
     const list = getMySavedTokens()
     const next = [
@@ -79,30 +110,42 @@ export function createIncident(payload) {
   const { id, incidentCode, trackingToken } = generateCodeAndToken()
   const timestamp = new Date().toISOString()
 
-  const status = routing.isEmergency ? 'ESCALATED' : 'NEW'
+  const status = routing.isEmergency ? 'ESCALATED' : 'SUBMITTED'
+  const submittedByRole = payload.submittedByRole === 'VOLUNTEER' ? 'VOLUNTEER' : 'PILGRIM'
+  const volunteerName =
+    submittedByRole === 'VOLUNTEER'
+      ? sanitizeTextInput(payload.volunteerName || 'Registered Volunteer', 80)
+      : null
 
   const newIncident = {
     id,
     incidentCode,
     trackingToken,
     ghatCode: payload.ghatCode,
-    ghatName: payload.ghatName,
-    districtName: payload.districtName,
-    zoneCode: payload.zoneCode || 'ZA',
-    zoneName: payload.zoneName || 'Zone A',
+    ghatName: sanitizeTextInput(payload.ghatName, 120),
+    districtName: sanitizeTextInput(payload.districtName, 120),
+    zoneCode: sanitizeTextInput(payload.zoneCode || 'ZA', 16),
+    zoneName: sanitizeTextInput(payload.zoneName || 'Zone A', 120),
     facilityCode: payload.facilityCode || null,
-    facilityName: payload.facilityName || 'General Ghat Area',
+    facilityName: sanitizeTextInput(payload.facilityName || 'General Ghat Area', 160),
+    qrIdentifier: payload.qrIdentifier || null,
     latitude: payload.latitude,
     longitude: payload.longitude,
     category: payload.category,
-    description: payload.description || '',
+    description: sanitizeTextInput(payload.description || '', 500),
     photographUrl: payload.photographUrl || null,
-    priority: payload.priority || routing.priority,
+    priority: normalizePriority(payload.priority || routing.priority),
     status,
     departmentCode: routing.departmentCode,
     departmentName: routing.departmentName,
+    assignedSupervisorId: null,
+    assignedSupervisorName: null,
     assignedWorkerId: null,
     assignedWorkerName: null,
+    submittedByRole,
+    volunteerName,
+    pilgrimConsentConfirmed:
+      submittedByRole === 'VOLUNTEER' ? Boolean(payload.pilgrimConsentConfirmed) : true,
     submittedAt: timestamp,
     verifiedAt: null,
     resolvedAt: null,
@@ -111,19 +154,27 @@ export function createIncident(payload) {
     history: [
       {
         previousStatus: null,
-        newStatus: 'NEW',
+        newStatus: 'SUBMITTED',
         timestamp,
-        actor: payload.sourceQr ? `Public QR (${payload.sourceQr})` : 'Public Mobile Report',
-        remarks: 'Incident submitted without registration.',
+        actor:
+          submittedByRole === 'VOLUNTEER'
+            ? `Volunteer (${volunteerName}) with Pilgrim Consent`
+            : payload.sourceQr
+              ? `Public QR (${payload.sourceQr})`
+              : 'Public Mobile Report',
+        remarks:
+          submittedByRole === 'VOLUNTEER'
+            ? 'Assisted report registered with pilgrim consent.'
+            : 'Incident submitted without registration.',
       },
       ...(routing.isEmergency
         ? [
             {
-              previousStatus: 'NEW',
+              previousStatus: 'SUBMITTED',
               newStatus: 'ESCALATED',
               timestamp,
-              actor: 'Priority Engine (P0)',
-              remarks: 'Immediate emergency escalation to Medical Response Operator.',
+              actor: 'Priority Engine (CRITICAL)',
+              remarks: 'Immediate emergency escalation to Coordinator & Medical Desk.',
             },
           ]
         : []),
@@ -132,6 +183,17 @@ export function createIncident(payload) {
 
   saveIncidents([newIncident, ...incidents])
   saveMyToken(newIncident)
+
+  createNotification({
+    type: routing.isEmergency ? 'INCIDENT_ESCALATED' : 'NEW_INCIDENT',
+    title: routing.isEmergency
+      ? `Critical Alert: ${incidentCode}`
+      : `New Incident: ${incidentCode}`,
+    message: `${newIncident.ghatName} • ${newIncident.facilityName}`,
+    incidentCode,
+    targetRole: 'COORDINATOR',
+  })
+
   return newIncident
 }
 
@@ -161,7 +223,7 @@ export function transitionIncident(incidentId, updates) {
               previousStatus: inc.status,
               newStatus,
               timestamp,
-              actor: updates.actor || 'Control Room Operator',
+              actor: updates.actor || 'Coordinator',
               remarks: updates.remarks || `Status changed to ${newStatus}`,
               photographUrl: updates.completionPhotoUrl || null,
             },
@@ -173,11 +235,9 @@ export function transitionIncident(incidentId, updates) {
       ...updates,
       status: newStatus,
       verifiedAt:
-        newStatus === 'VERIFIED' && !inc.verifiedAt ? timestamp : inc.verifiedAt,
+        newStatus === 'VERIFIED_AND_RESOLVED' && !inc.verifiedAt ? timestamp : inc.verifiedAt,
       resolvedAt:
-        (newStatus === 'RESOLVED' || newStatus === 'CLOSED') && !inc.resolvedAt
-          ? timestamp
-          : inc.resolvedAt,
+        newStatus === 'VERIFIED_AND_RESOLVED' && !inc.resolvedAt ? timestamp : inc.resolvedAt,
       history: [...(inc.history || []), ...historyEntry],
     }
   })
@@ -186,20 +246,144 @@ export function transitionIncident(incidentId, updates) {
   return next.find((inc) => inc.id === incidentId) || null
 }
 
-export function acknowledgeEmergency(incidentId, operatorName = 'Medical Duty Officer') {
+export function acknowledgeEmergency(incidentId, operatorName = 'District Coordinator') {
   return transitionIncident(incidentId, {
     emergencyAcknowledged: true,
-    status: 'VERIFIED',
+    status: 'UNDER_REVIEW',
     actor: operatorName,
-    remarks: 'Emergency escalation acknowledged by duty medical operator.',
+    remarks: 'Critical escalation acknowledged by Coordinator.',
   })
 }
 
-export function linkDuplicateIncident(duplicateId, primaryIncidentCode) {
+export function escalateIncident(incidentId, reason = 'Delayed response escalation', actorName = 'Coordinator') {
+  const updated = transitionIncident(incidentId, {
+    status: 'ESCALATED',
+    priority: 'CRITICAL',
+    actor: actorName,
+    remarks: sanitizeTextInput(reason, 200),
+  })
+  if (updated) {
+    createNotification({
+      type: 'INCIDENT_ESCALATED',
+      title: `Escalated: ${updated.incidentCode}`,
+      message: `${updated.ghatName} • ${reason}`,
+      incidentCode: updated.incidentCode,
+      targetRole: 'COORDINATOR',
+    })
+  }
+  return updated
+}
+
+export function linkDuplicateIncident(duplicateId, primaryIncidentCode, actorName = 'Coordinator') {
   return transitionIncident(duplicateId, {
     status: 'DUPLICATE',
     duplicateOf: primaryIncidentCode,
-    actor: 'Control Room Operator',
+    actor: actorName,
     remarks: `Linked as duplicate of ${primaryIncidentCode}. Supporting evidence preserved.`,
+  })
+}
+
+/**
+ * Steps 9 & 10: Coordinator performs final resolution verification.
+ * Can APPROVE (-> VERIFIED_AND_RESOLVED), REWORK (-> REWORK_REQUIRED),
+ * or REQUEST_EVIDENCE (-> AWAITING_SUPERVISOR_VERIFICATION).
+ */
+export function coordinatorFinalVerification(
+  incidentId,
+  decision,
+  remarks = '',
+  coordinatorName = 'District Coordinator',
+) {
+  const target = getAllIncidents().find((i) => i.id === incidentId)
+  if (!target) return null
+
+  const cleanRemarks = sanitizeTextInput(remarks, 240)
+  const timestamp = new Date().toISOString()
+  const existingRecords = Array.isArray(target.verificationRecords)
+    ? target.verificationRecords
+    : []
+
+  if (decision === 'APPROVE') {
+    createNotification({
+      type: 'INCIDENT_RESOLVED',
+      title: `Resolved: ${target.incidentCode}`,
+      message: `Coordinator verified and closed ${target.ghatName} issue.`,
+      incidentCode: target.incidentCode,
+      targetRole: 'ALL',
+    })
+
+    return transitionIncident(incidentId, {
+      status: 'VERIFIED_AND_RESOLVED',
+      reworkReason: null,
+      verificationRecords: [
+        ...existingRecords,
+        {
+          id: `ver-${Date.now()}`,
+          verifierRole: 'COORDINATOR',
+          verifierName: coordinatorName,
+          decision: 'APPROVED',
+          remarks: cleanRemarks || 'Final resolution verified and approved by Coordinator.',
+          timestamp,
+        },
+      ],
+      actor: coordinatorName,
+      remarks: cleanRemarks || 'Final resolution verified and approved by District Coordinator.',
+    })
+  }
+
+  if (decision === 'REQUEST_EVIDENCE') {
+    const note = cleanRemarks || 'Coordinator requested clearer completion evidence.'
+    createNotification({
+      type: 'VERIFICATION_REQUIRED',
+      title: `Evidence Requested: ${target.incidentCode}`,
+      message: `${coordinatorName}: ${note}`,
+      incidentCode: target.incidentCode,
+      targetRole: 'SUPERVISOR',
+    })
+
+    return transitionIncident(incidentId, {
+      status: 'AWAITING_SUPERVISOR_VERIFICATION',
+      reworkReason: note,
+      verificationRecords: [
+        ...existingRecords,
+        {
+          id: `ver-${Date.now()}`,
+          verifierRole: 'COORDINATOR',
+          verifierName: coordinatorName,
+          decision: 'EVIDENCE_REQUESTED',
+          remarks: note,
+          timestamp,
+        },
+      ],
+      actor: coordinatorName,
+      remarks: `Coordinator requested additional evidence: ${note}`,
+    })
+  }
+
+  const reworkNote = cleanRemarks || 'Coordinator rejected resolution and returned task for rework.'
+  createNotification({
+    type: 'REWORK_REQUESTED',
+    title: `Coordinator Rework: ${target.incidentCode}`,
+    message: `${coordinatorName}: ${reworkNote}`,
+    incidentCode: target.incidentCode,
+    targetRole: 'SUPERVISOR',
+  })
+
+  return transitionIncident(incidentId, {
+    status: 'REWORK_REQUIRED',
+    reworkReason: reworkNote,
+    verificationRecords: [
+      ...existingRecords,
+      {
+        id: `ver-${Date.now()}`,
+        verifierRole: 'COORDINATOR',
+        verifierName: coordinatorName,
+        decision: 'REWORK_REQUESTED',
+        remarks: reworkNote,
+        timestamp,
+      },
+    ],
+    actor: coordinatorName,
+    remarks: `Coordinator rejected resolution — rework required: ${reworkNote}`,
   })
 }
