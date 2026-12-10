@@ -1,0 +1,16 @@
+{
+  "name": "Pushkaralu Connect",
+  "short_name": "Pushkaralu",
+  "description": "QR-powered public reporting and field coordination for Godavari Pushkaralu 2027",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fafaf9",
+  "theme_color": "#b45309",
+  "icons": [
+    {
+      "src": "/images/logo-mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

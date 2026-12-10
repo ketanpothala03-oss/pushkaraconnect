@@ -1,0 +1,14 @@
+# Supabase Project Configuration — Pushkaralu Connect
+
+[api]
+enabled = true
+schemas = ["public", "storage"]
+
+[functions.submit-incident]
+verify_jwt = false
+
+[functions.track-incident]
+verify_jwt = false
+
+[functions.create-upload-url]
+verify_jwt = false
