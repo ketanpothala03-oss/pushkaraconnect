@@ -63,6 +63,7 @@ Each ghat page contains a structured hierarchy of locations and services.
 Each ghat can contain:
 
 **A. Zone information**
+
 - Zone A, Zone B, Zone C, etc.
 - Entry and exit areas.
 - Public gathering areas.
@@ -70,6 +71,7 @@ Each ghat can contain:
 - Emergency access routes.
 
 **B. Sanitation facilities**
+
 - Public washrooms.
 - Separate accessible washrooms.
 - Mobile toilet facilities.
@@ -78,6 +80,7 @@ Each ghat can contain:
 - Overflow and cleaning complaints.
 
 **C. Crowd-management infrastructure**
+
 - Barricades.
 - Entry gates.
 - Exit gates.
@@ -87,6 +90,7 @@ Each ghat can contain:
 - Crowd-management assistance requests.
 
 **D. Public utilities**
+
 - Drinking-water stations.
 - Water distribution points.
 - Food distribution or service points.
@@ -95,6 +99,7 @@ Each ghat can contain:
 - Electrical and maintenance infrastructure.
 
 **E. Accessibility assistance**
+
 - Wheelchair assistance.
 - Accessible routes.
 - Assistance for elderly visitors.
@@ -102,6 +107,7 @@ Each ghat can contain:
 - Stretcher assistance.
 
 **F. Emergency assistance**
+
 - Medical assistance requests.
 - Ambulance assistance requests.
 - Stretcher requirements.
@@ -119,6 +125,7 @@ Each QR code opens the corresponding ghat's service directory.
 Example:
 
 GH-024
+
 - Zone A
   - Washroom 01
   - Washroom 02
@@ -259,6 +266,7 @@ It receives reports from all registered ghats and gives authorized operators a c
 ### Main dashboard modules
 
 **A. Overall situation monitoring**
+
 - Total registered ghats.
 - Total incoming reports.
 - New incidents.
@@ -390,23 +398,27 @@ An emergency assistance request requires a faster and more direct response path 
 ### Proposed priority levels
 
 **P0 — Emergency**
+
 - Suspected life-threatening medical emergency.
 - Immediate stretcher or ambulance requirement.
 - Serious safety hazards.
 - Dangerous obstruction of emergency access.
 
 **P1 — Critical**
+
 - Blocked major evacuation or access route.
 - Serious infrastructure failure.
 - Major sanitation or utility failure affecting large numbers of visitors.
 
 **P2 — High**
+
 - Water-supply disruption.
 - Significant garbage accumulation.
 - Damaged barricades requiring prompt attention.
 - Accessibility service disruption.
 
 **P3 — Normal**
+
 - Routine cleaning.
 - Minor maintenance.
 - Non-urgent facility complaints.

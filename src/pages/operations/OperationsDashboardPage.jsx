@@ -1,443 +1,405 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ShieldAlert,
-  BarChart3,
-  Map as MapIcon,
-  RefreshCw,
-  AlertTriangle,
-} from 'lucide-react';
+import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { LogOut, QrCode, Radio, Volume2 } from 'lucide-react'
+import { useAppState } from '../../hooks/useAppState'
+import { KPISummaryGrid } from '../../components/dashboard/KPISummaryGrid'
+import { IncidentDetailDrawer } from '../../components/dashboard/IncidentDetailDrawer'
+import { AnalyticsSummary } from '../../components/dashboard/AnalyticsSummary'
+import { DestinationSupervisorPanel } from '../../components/dashboard/DestinationSupervisorPanel'
+import { FeedbackManagementSection } from '../../components/dashboard/FeedbackManagementSection'
+import { GhatLeafletMap } from '../../components/map/GhatLeafletMap'
+import { LocationQrGenerator } from '../../components/reporting/LocationQrGenerator'
+import { NotificationCenter } from '../../components/common/NotificationCenter'
+import { StatusBadge, PriorityBadge } from '../../components/common/StatusBadge'
+import { getCategoryCopy } from '../../utils/i18n'
+import { normalizePriority } from '../../utils/routingRules'
+import { analyzePredictiveHotspots } from '../../utils/predictiveHotspots'
+import { logoutUser } from '../../services/authService'
 import {
   acknowledgeEmergency,
-  computeOperationalAnalytics,
-  listIncidents,
-} from '../../services/incidentService';
-import { listDepartments, listDistricts } from '../../services/facilityService';
-import { listWorkers } from '../../services/assignmentService';
-import { useRealtimeRefresh } from '../../hooks/useRealtimeRefresh';
-import { CATEGORY_BY_CODE, INCIDENT_CATEGORIES, INCIDENT_STATUSES } from '../../utils/constants';
-import { PriorityBadge, StatusBadge, formatRelativeTime } from '../../components/common/StatusBadge';
-import IncidentMap from '../../components/map/IncidentMap';
-import IncidentDetailPanel from '../../components/dashboard/IncidentDetailPanel';
+  coordinatorFinalVerification,
+  escalateIncident,
+  linkDuplicateIncident,
+  transitionIncident,
+} from '../../services/incidentService'
+import {
+  assignSupervisorToIncident,
+  removeSupervisorFromIncident,
+} from '../../services/assignmentService'
 
-export default function OperationsDashboardPage() {
-  const [incidents, setIncidents] = useState([]);
-  const [districts, setDistricts] = useState([]);
-  const [departments, setDepartments] = useState([]);
-  const [workers, setWorkers] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
-  const [activeTab, setActiveTab] = useState('dispatch');
-  const [loading, setLoading] = useState(true);
+export function OperationsDashboardPage() {
+  const {
+    currentUser,
+    incidents,
+    supervisors,
+    destinationSupervisors,
+    workers,
+    feedbackEntries,
+    language,
+    refreshAll,
+    screenReader,
+  } = useAppState()
+  const navigate = useNavigate()
+  const [selectedId, setSelectedId] = useState(() => incidents[0]?.id || null)
+  const [statusFilter, setStatusFilter] = useState('ALL')
+  const [priorityFilter, setPriorityFilter] = useState('ALL')
+  const [searchGhat, setSearchGhat] = useState('')
+  const [showQrGenerator, setShowQrGenerator] = useState(false)
+  const [showMapHeatmap, setShowMapHeatmap] = useState(true)
 
-  const [filters, setFilters] = useState({
-    districtId: '',
-    departmentId: '',
-    category: '',
-    priority: '',
-    status: '',
-    search: '',
-  });
+  const actorName = currentUser?.name || 'District Coordinator'
 
-  const loadAll = useCallback(async () => {
-    const [incData, distData, deptData, wrkData] = await Promise.all([
-      listIncidents(),
-      listDistricts(),
-      listDepartments(),
-      listWorkers(),
-    ]);
-    setIncidents(incData);
-    setDistricts(distData);
-    setDepartments(deptData);
-    setWorkers(wrkData);
-    setSelectedId((prev) => prev || incData[0]?.id || null);
-    setLoading(false);
-  }, []);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
-
-  useRealtimeRefresh(loadAll);
+  const mapHeatAnalysis = useMemo(
+    () => analyzePredictiveHotspots({ liveIncidents: incidents, workers }),
+    [incidents, workers],
+  )
 
   const filteredIncidents = useMemo(() => {
-    const needle = filters.search.trim().toLowerCase();
+    const q = searchGhat.trim().toLowerCase()
     return incidents.filter((inc) => {
-      if (filters.districtId && inc.district?.id !== filters.districtId) return false;
-      if (filters.departmentId && inc.department_id !== filters.departmentId) return false;
-      if (filters.category && inc.category !== filters.category) return false;
-      if (filters.priority && inc.priority !== filters.priority) return false;
-      if (filters.status && inc.status !== filters.status) return false;
-      if (needle) {
-        const hay = `${inc.incident_code} ${inc.ghat?.ghat_code || ''} ${inc.ghat?.name || ''} ${inc.description || ''}`.toLowerCase();
-        if (!hay.includes(needle)) return false;
+      if (statusFilter !== 'ALL' && inc.status !== statusFilter) return false
+      if (priorityFilter !== 'ALL' && normalizePriority(inc.priority) !== priorityFilter) {
+        return false
       }
-      return true;
-    });
-  }, [incidents, filters]);
+      if (
+        q &&
+        !inc.ghatCode.toLowerCase().includes(q) &&
+        !inc.ghatName.toLowerCase().includes(q) &&
+        !inc.incidentCode.toLowerCase().includes(q)
+      ) {
+        return false
+      }
+      return true
+    })
+  }, [incidents, statusFilter, priorityFilter, searchGhat])
 
-  const selectedIncident = useMemo(
-    () => incidents.find((i) => i.id === selectedId) || filteredIncidents[0] || null,
-    [incidents, filteredIncidents, selectedId]
-  );
+  const selectedIncident =
+    incidents.find((i) => i.id === selectedId) || filteredIncidents[0] || null
 
-  const analytics = useMemo(
-    () => computeOperationalAnalytics(incidents, workers, departments),
-    [incidents, workers, departments]
-  );
+  const handleMarkUnderReview = (id) => {
+    transitionIncident(id, {
+      status: 'UNDER_REVIEW',
+      actor: actorName,
+      remarks: 'Coordinator started reviewing location & evidence.',
+    })
+    refreshAll()
+  }
 
-  const pendingEscalations = useMemo(
-    () => incidents.filter((i) => i.escalation?.acknowledgement_status === 'PENDING'),
-    [incidents]
-  );
+  const handleChangePriority = (id, priority) => {
+    transitionIncident(id, {
+      priority,
+      actor: actorName,
+      remarks: `Priority set to ${priority}.`,
+    })
+    refreshAll()
+  }
 
-  const kpis = [
-    { label: 'Registered Ghats', value: '500', tone: 'text-stone-900' },
-    { label: 'Total Reports', value: analytics.total, tone: 'text-stone-900' },
-    {
-      label: 'New / Pending',
-      value: incidents.filter((i) => i.status === 'NEW').length,
-      tone: 'text-amber-700',
-    },
-    {
-      label: 'Verified',
-      value: incidents.filter((i) => i.status === 'VERIFIED').length,
-      tone: 'text-sky-700',
-    },
-    {
-      label: 'In Progress',
-      value: incidents.filter((i) => ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS'].includes(i.status)).length,
-      tone: 'text-blue-700',
-    },
-    { label: 'Resolved', value: analytics.resolved, tone: 'text-emerald-700' },
-    { label: 'P0 Emergency Active', value: analytics.p0Pending, tone: 'text-red-700' },
-  ];
+  const handleChangeDepartment = (id, dept) => {
+    transitionIncident(id, {
+      departmentCode: dept.departmentCode,
+      departmentName: dept.departmentName,
+      actor: actorName,
+      remarks: `Department routed to ${dept.departmentName}.`,
+    })
+    refreshAll()
+  }
+
+  const handleAssignSupervisor = (id, supervisor, dept) => {
+    assignSupervisorToIncident(id, supervisor, dept, actorName)
+    refreshAll()
+  }
+
+  const handleRemoveSupervisor = (id) => {
+    removeSupervisorFromIncident(id, actorName)
+    refreshAll()
+  }
+
+  const handleAckEmergency = (id) => {
+    acknowledgeEmergency(id, actorName)
+    refreshAll()
+  }
+
+  const handleEscalate = (id) => {
+    escalateIncident(id, 'Delayed or urgent escalation triggered by Coordinator.', actorName)
+    refreshAll()
+  }
+
+  const handleFinalVerify = (id, decision, remarks) => {
+    coordinatorFinalVerification(id, decision, remarks, actorName)
+    refreshAll()
+  }
+
+  const handleLinkDuplicate = (dupId, primaryCode) => {
+    linkDuplicateIncident(dupId, primaryCode, actorName)
+    refreshAll()
+  }
+
+  const handleReject = (id) => {
+    transitionIncident(id, {
+      status: 'REJECTED',
+      actor: actorName,
+      remarks: 'Marked invalid / outside operational scope.',
+    })
+    refreshAll()
+  }
+
+  const readOperationsSummary = () => {
+    const activeCritical = incidents.filter(
+      (i) =>
+        normalizePriority(i.priority) === 'CRITICAL' &&
+        i.status !== 'VERIFIED_AND_RESOLVED',
+    ).length
+    const openTotal = incidents.filter(
+      (i) => i.status !== 'VERIFIED_AND_RESOLVED' && i.status !== 'REJECTED',
+    ).length
+    const msg =
+      language === 'te'
+        ? `జిల్లా కోఆర్డినేటర్ డెస్క్. మొత్తం రిపోర్టులు ${incidents.length}. పెండింగ్ సమస్యలు ${openTotal}. తక్షణ వైద్య లేదా అత్యవసర సమస్యలు ${activeCritical}.`
+        : language === 'hi'
+          ? `ज़िला कोऑर्डिनेटर कंट्रोल रूम। कुल रिपोर्ट ${incidents.length}। लंबित मामले ${openTotal}। गंभीर आपात स्थिति ${activeCritical}।`
+          : `District Coordinator Dashboard. Total reports: ${incidents.length}. Open incidents: ${openTotal}. Active critical emergencies: ${activeCritical}.`
+    screenReader.speak(msg)
+  }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-extrabold text-stone-900 flex items-center gap-2">
-            <ShieldAlert className="h-5 w-5 text-amber-700" />
-            Central Operations Control Room
-          </h1>
-          <p className="text-xs text-stone-600">
-            Live multi-ghat monitoring, verification, department routing, and human-approved dispatch.
-          </p>
+    <div className="space-y-6">
+      {/* Coordinator Header + Notifications + Sign Out */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border-2 border-teal-200 bg-white p-5">
+        <div className="flex items-center gap-3">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0f5e59] text-white">
+            <Radio className="h-6 w-6" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-black text-stone-950">
+              Coordinator Operations Desk
+            </h1>
+            <p className="text-sm font-medium text-stone-700">
+              {currentUser?.name} ({currentUser?.role}) • Demonstration District Coordination
+            </p>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <NotificationCenter
+            targetRole="COORDINATOR"
+            onSelectIncidentCode={(code) => {
+              const match = incidents.find((i) => i.incidentCode === code)
+              if (match) setSelectedId(match.id)
+            }}
+          />
+
           <button
             type="button"
-            onClick={() => setActiveTab('dispatch')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
-              activeTab === 'dispatch'
-                ? 'bg-amber-700 text-white'
-                : 'bg-white border border-stone-300 text-stone-700'
-            }`}
+            onClick={() => setShowQrGenerator((v) => !v)}
+            className="flex min-h-[46px] items-center gap-2 rounded-2xl border-2 border-teal-700 bg-teal-50 px-4 py-2 text-sm font-extrabold text-teal-900 hover:bg-teal-100"
           >
-            <MapIcon className="h-3.5 w-3.5" />
-            Live Map &amp; Dispatch
+            <QrCode className="h-4 w-4" />
+            <span>{showQrGenerator ? 'Hide QR Generator' : 'Location QR'}</span>
           </button>
+
           <button
             type="button"
-            onClick={() => setActiveTab('analytics')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
-              activeTab === 'analytics'
-                ? 'bg-amber-700 text-white'
-                : 'bg-white border border-stone-300 text-stone-700'
-            }`}
+            onClick={readOperationsSummary}
+            className="flex min-h-[46px] items-center gap-2 rounded-2xl bg-[#0f5e59] px-4 py-2 text-sm font-bold text-white"
           >
-            <BarChart3 className="h-3.5 w-3.5" />
-            Departments &amp; Analytics
+            <Volume2 className="h-4 w-4" />
+            <span>Summary</span>
           </button>
+
           <button
             type="button"
-            onClick={loadAll}
-            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
+            onClick={() => {
+              logoutUser()
+              refreshAll()
+            }}
+            className="flex min-h-[46px] items-center gap-1.5 rounded-2xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-extrabold text-stone-700 hover:bg-stone-100"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            <LogOut className="h-4 w-4" />
+            <span>Sign Out</span>
           </button>
         </div>
       </div>
 
-      {/* Unacknowledged P0 Emergency Banner (Section 15) */}
-      {pendingEscalations.length > 0 && (
-        <div className="rounded-2xl border-2 border-red-500 bg-red-50 p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-red-950 text-xs sm:text-sm">
-            <AlertTriangle className="h-5 w-5 text-red-600 shrink-0" />
-            <div>
-              <strong>{pendingEscalations.length} P0 Emergency Escalation(s)</strong> awaiting
-              operator acknowledgement:{' '}
-              {pendingEscalations.map((p) => p.incident_code).join(', ')}
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedId(pendingEscalations[0].id);
-                setActiveTab('dispatch');
-              }}
-              className="rounded-lg bg-white border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100"
-            >
-              Inspect P0
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await acknowledgeEmergency(pendingEscalations[0].escalation.id);
-                await loadAll();
-              }}
-              className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700"
-            >
-              Acknowledge Now
-            </button>
-          </div>
-        </div>
+      {showQrGenerator && (
+        <LocationQrGenerator
+          onOpenProblemPortal={(info) =>
+            navigate(`/ghat/${encodeURIComponent(info.qrIdentifier || info.ghatCode || 'GH-001')}`)
+          }
+        />
       )}
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-        {kpis.map((k) => (
-          <div
-            key={k.label}
-            className="rounded-xl border border-stone-200 bg-white px-3 py-2.5 shadow-sm"
-          >
-            <div className="text-[11px] font-medium text-stone-500">{k.label}</div>
-            <div className={`text-xl font-extrabold mt-0.5 ${k.tone}`}>{k.value}</div>
-          </div>
-        ))}
+      <KPISummaryGrid incidents={incidents} />
+
+      {/* Search & Filter Chips (No crowded dropdowns) */}
+      <div className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4">
+        <input
+          type="text"
+          value={searchGhat}
+          onChange={(e) => setSearchGhat(e.target.value)}
+          placeholder="Search by Ghat (GH-024), Name, or Incident ID (PK-2027-...)..."
+          className="min-h-[44px] w-full rounded-xl border border-stone-300 px-3.5 text-sm font-semibold"
+        />
+
+        <div className="flex flex-wrap gap-2">
+          {['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setPriorityFilter(p)}
+              className={`rounded-xl border px-3 py-1.5 text-xs font-extrabold ${
+                priorityFilter === p
+                  ? 'border-stone-950 bg-stone-950 text-white'
+                  : 'border-stone-300 bg-stone-50 text-stone-800'
+              }`}
+            >
+              {p === 'ALL' ? 'All Priorities' : p}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {[
+            'ALL',
+            'SUBMITTED',
+            'UNDER_REVIEW',
+            'ESCALATED',
+            'ASSIGNED',
+            'WORK_IN_PROGRESS',
+            'AWAITING_COORDINATOR_VERIFICATION',
+            'VERIFIED_AND_RESOLVED',
+          ].map((st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => setStatusFilter(st)}
+              className={`rounded-xl border px-3 py-1.5 text-xs font-bold ${
+                statusFilter === st
+                  ? 'border-[#0f5e59] bg-[#0f5e59] text-white'
+                  : 'border-stone-300 bg-white text-stone-700'
+              }`}
+            >
+              {st === 'ALL' ? 'All Statuses' : st.replace(/_/g, ' ')}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {activeTab === 'dispatch' ? (
-        <>
-          {/* Filter Bar */}
-          <div className="rounded-2xl border border-stone-200 bg-white p-3 shadow-sm grid gap-2 sm:grid-cols-3 lg:grid-cols-6">
-            <input
-              type="text"
-              value={filters.search}
-              onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
-              placeholder="Search ID, Ghat, notes..."
-              className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs"
-            />
-            <select
-              value={filters.districtId}
-              onChange={(e) => setFilters((f) => ({ ...f, districtId: e.target.value }))}
-              className="rounded-lg border border-stone-300 px-2 py-1.5 text-xs"
+      {/* Interactive Incident Map + Geographic Risk Heatmap Toggle */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-stone-700">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>District Incident Map (Tap any marker or risk zone to inspect)</span>
+            <button
+              type="button"
+              onClick={() => setShowMapHeatmap((v) => !v)}
+              aria-pressed={showMapHeatmap}
+              className={`rounded-lg border px-2.5 py-1 text-[11px] font-black transition ${
+                showMapHeatmap
+                  ? 'border-orange-500 bg-orange-100 text-orange-950'
+                  : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-100'
+              }`}
             >
-              <option value="">All Districts</option>
-              {districts.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={filters.departmentId}
-              onChange={(e) => setFilters((f) => ({ ...f, departmentId: e.target.value }))}
-              className="rounded-lg border border-stone-300 px-2 py-1.5 text-xs"
-            >
-              <option value="">All Departments</option>
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.department_name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={filters.category}
-              onChange={(e) => setFilters((f) => ({ ...f, category: e.target.value }))}
-              className="rounded-lg border border-stone-300 px-2 py-1.5 text-xs"
-            >
-              <option value="">All Categories</option>
-              {INCIDENT_CATEGORIES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-            <select
-              value={filters.priority}
-              onChange={(e) => setFilters((f) => ({ ...f, priority: e.target.value }))}
-              className="rounded-lg border border-stone-300 px-2 py-1.5 text-xs"
-            >
-              <option value="">All Priorities</option>
-              <option value="P0">P0 — Emergency</option>
-              <option value="P1">P1 — Critical</option>
-              <option value="P2">P2 — High</option>
-              <option value="P3">P3 — Normal</option>
-            </select>
-            <select
-              value={filters.status}
-              onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}
-              className="rounded-lg border border-stone-300 px-2 py-1.5 text-xs"
-            >
-              <option value="">All Statuses</option>
-              {INCIDENT_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
+              {showMapHeatmap ? 'Risk Heatmap: ON' : 'Risk Heatmap: OFF'}
+            </button>
           </div>
-
-          {/* Map + Live Feed + Detail Inspector */}
-          <div className="grid gap-4 lg:grid-cols-12">
-            <div className="lg:col-span-5 space-y-4">
-              <div className="rounded-2xl border border-stone-200 bg-white p-3 shadow-sm space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-bold text-stone-800">
-                    Interactive Incident Map ({filteredIncidents.length})
-                  </span>
-                  <div className="flex flex-wrap gap-2 text-[10px] text-stone-600">
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-2.5 w-2.5 rounded-full bg-red-600" /> P0/P1
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-2.5 w-2.5 rounded-full bg-orange-600" /> P2
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-2.5 w-2.5 rounded-full bg-yellow-500" /> P3
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> In Progress
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" /> Resolved
-                    </span>
-                  </div>
-                </div>
-                <IncidentMap
-                  incidents={filteredIncidents}
-                  selectedIncidentId={selectedIncident?.id}
-                  onSelectIncident={(inc) => setSelectedId(inc.id)}
-                  heightClass="h-72"
-                />
-              </div>
-
-              <div className="rounded-2xl border border-stone-200 bg-white p-3 shadow-sm space-y-2">
-                <div className="text-xs font-bold uppercase tracking-wide text-stone-600">
-                  Live Incident Feed ({filteredIncidents.length})
-                </div>
-                <div className="space-y-2 max-h-[26rem] overflow-y-auto pr-1">
-                  {filteredIncidents.map((inc) => {
-                    const active = selectedIncident?.id === inc.id;
-                    return (
-                      <button
-                        key={inc.id}
-                        type="button"
-                        onClick={() => setSelectedId(inc.id)}
-                        className={`w-full text-left rounded-xl border p-3 transition space-y-1.5 ${
-                          active
-                            ? 'border-amber-700 bg-amber-50/70 ring-1 ring-amber-700'
-                            : 'border-stone-200 bg-white hover:border-amber-400'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-xs font-bold text-stone-900">
-                            {inc.incident_code}
-                          </span>
-                          <span className="text-[11px] text-stone-500">
-                            {formatRelativeTime(inc.submitted_at)}
-                          </span>
-                        </div>
-                        <div className="text-xs font-semibold text-stone-900">
-                          {CATEGORY_BY_CODE[inc.category]?.label || inc.category}
-                        </div>
-                        <div className="text-[11px] text-stone-600">
-                          {inc.ghat?.ghat_code} — {inc.ghat?.name}
-                          {inc.facility ? ` • ${inc.facility.facility_name}` : ''}
-                        </div>
-                        <div className="flex flex-wrap gap-1.5 pt-0.5">
-                          <PriorityBadge priority={inc.priority} />
-                          <StatusBadge status={inc.status} />
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="lg:col-span-7">
-              <IncidentDetailPanel
-                incident={selectedIncident}
-                allIncidents={incidents}
-                departments={departments}
-                workers={workers}
-                onUpdated={loadAll}
-              />
-            </div>
-          </div>
-        </>
-      ) : (
-        /* Departments & Operational Analytics (Section 6E & Section 17) */
-        <div className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-4">
-            <div className="rounded-xl border border-stone-200 bg-white p-4">
-              <div className="text-xs text-stone-500">Submitted vs Verified vs Resolved</div>
-              <div className="text-lg font-bold text-stone-900 mt-1">
-                {analytics.total} / {analytics.verified} / {analytics.resolved}
-              </div>
-            </div>
-            <div className="rounded-xl border border-stone-200 bg-white p-4">
-              <div className="text-xs text-stone-500">Unresolved Active Queue</div>
-              <div className="text-lg font-bold text-amber-800 mt-1">{analytics.unresolved}</div>
-            </div>
-            <div className="rounded-xl border border-stone-200 bg-white p-4">
-              <div className="text-xs text-stone-500">Avg. Acknowledgement Time</div>
-              <div className="text-lg font-bold text-stone-900 mt-1">
-                {analytics.avgAckMinutes} min
-              </div>
-            </div>
-            <div className="rounded-xl border border-stone-200 bg-white p-4">
-              <div className="text-xs text-stone-500">Avg. Resolution Time</div>
-              <div className="text-lg font-bold text-emerald-700 mt-1">
-                {analytics.avgResolveMinutes} min
-              </div>
-            </div>
-          </div>
-
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="rounded-2xl border border-stone-200 bg-white p-4 space-y-3">
-              <h2 className="text-sm font-bold text-stone-900">Department Workload &amp; Staffing</h2>
-              <div className="space-y-2">
-                {analytics.departmentWorkload.map((d) => (
-                  <div
-                    key={d.id}
-                    className="flex items-center justify-between rounded-xl border border-stone-200 px-3 py-2.5 text-xs"
-                  >
-                    <div>
-                      <div className="font-semibold text-stone-900">{d.department_name}</div>
-                      <div className="text-stone-500">
-                        Available staff: {d.availableWorkers} / {d.totalWorkers}
-                      </div>
-                    </div>
-                    <span className="rounded-full bg-amber-100 px-2.5 py-1 font-bold text-amber-900">
-                      {d.activeIncidents} active
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-stone-200 bg-white p-4 space-y-3">
-              <h2 className="text-sm font-bold text-stone-900">Reports by Ghat &amp; Category</h2>
-              <div className="space-y-2 text-xs">
-                {Object.entries(analytics.byGhat).map(([ghatName, count]) => (
-                  <div
-                    key={ghatName}
-                    className="flex items-center justify-between rounded-lg bg-stone-50 px-3 py-2"
-                  >
-                    <span className="font-medium text-stone-800">{ghatName}</span>
-                    <span className="font-bold text-stone-900">{count} reports</span>
-                  </div>
-                ))}
-              </div>
-            </div>
+          <div className="flex flex-wrap gap-3">
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-full bg-red-600" /> Critical / Escalated</span>
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-full bg-orange-600" /> High / Medium</span>
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-full bg-yellow-500" /> Submitted / Low</span>
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-full bg-blue-600" /> Assigned / Active</span>
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-full bg-green-600" /> Verified & Resolved</span>
           </div>
         </div>
-      )}
+        <GhatLeafletMap
+          center={[17.001, 81.77]}
+          zoom={12}
+          incidents={filteredIncidents}
+          heatPoints={mapHeatAnalysis.heatPoints}
+          showHeatmap={showMapHeatmap}
+          onSelectIncident={(inc) => setSelectedId(inc.id)}
+          heightClass="h-72 sm:h-80"
+        />
+      </div>
+
+      {/* Split Live Incident Feed + Coordinator Detail Drawer */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="space-y-2.5 lg:col-span-5">
+          <h2 className="text-lg font-black text-stone-950">
+            Live Incident Feed ({filteredIncidents.length})
+          </h2>
+          <div className="space-y-2.5 max-h-[680px] overflow-y-auto pr-1">
+            {filteredIncidents.map((inc) => {
+              const active = selectedIncident?.id === inc.id
+              const copy = getCategoryCopy(inc.category, language)
+              return (
+                <button
+                  key={inc.id}
+                  type="button"
+                  onClick={() => setSelectedId(inc.id)}
+                  className={`w-full rounded-2xl border-2 p-4 text-left transition ${
+                    active
+                      ? 'border-teal-700 bg-teal-50 ring-2 ring-teal-300'
+                      : 'border-stone-200 bg-white hover:border-stone-400'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-xs font-extrabold text-stone-500">
+                      {inc.incidentCode} • {inc.ghatCode}
+                    </span>
+                    <PriorityBadge priority={inc.priority} />
+                  </div>
+                  <div className="mt-1 text-base font-black text-stone-950">
+                    {copy.title}
+                  </div>
+                  <div className="text-xs font-semibold text-stone-700">
+                    {inc.ghatName} • {inc.facilityName}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <StatusBadge status={inc.status} />
+                    <span className="text-xs font-bold text-stone-500">
+                      {inc.assignedSupervisorName || 'No Supervisor'}
+                    </span>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="lg:col-span-7">
+          <IncidentDetailDrawer
+            incident={selectedIncident}
+            allIncidents={incidents}
+            supervisors={supervisors}
+            language={language}
+            onMarkUnderReview={handleMarkUnderReview}
+            onChangePriority={handleChangePriority}
+            onChangeDepartment={handleChangeDepartment}
+            onAssignSupervisor={handleAssignSupervisor}
+            onRemoveSupervisor={handleRemoveSupervisor}
+            onAcknowledgeEmergency={handleAckEmergency}
+            onEscalate={handleEscalate}
+            onFinalVerify={handleFinalVerify}
+            onLinkDuplicate={handleLinkDuplicate}
+            onReject={handleReject}
+          />
+        </div>
+      </div>
+
+      <DestinationSupervisorPanel
+        destinationSupervisors={destinationSupervisors}
+        supervisors={supervisors}
+        actorName={actorName}
+        onChanged={refreshAll}
+      />
+
+      <AnalyticsSummary incidents={incidents} workers={workers} supervisors={supervisors} />
+
+      <FeedbackManagementSection
+        feedbackEntries={feedbackEntries}
+        actorName={actorName}
+        onUpdated={refreshAll}
+      />
     </div>
-  );
+  )
 }

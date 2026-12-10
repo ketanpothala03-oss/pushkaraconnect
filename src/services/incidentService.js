@@ -1,558 +1,389 @@
-import { supabase, isSupabaseConfigured, STORAGE_BUCKET } from './supabase';
-import { getDemoState, mutateDemoState } from './demoStore';
-import { CATEGORY_BY_CODE } from '../utils/constants';
-import { enqueueOfflineReport } from '../utils/offlineQueue';
+/**
+ * Incident CRUD, 12-stage lifecycle, escalation, duplicate linking & notifications.
+ */
 
-async function sha256Hex(value) {
-  const bytes = new TextEncoder().encode(String(value).trim().toUpperCase());
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
+import { INITIAL_INCIDENTS } from '../utils/mockSeedData.js'
+import { normalizePriority, suggestRoutingForCategory } from '../utils/routingRules.js'
+import { sanitizeTextInput } from '../utils/qrParser.js'
+import { createNotification, emitRealtimeEvent } from './notificationService.js'
 
-function generateTrackingToken() {
-  const bytes = new Uint8Array(6);
-  crypto.getRandomValues(bytes);
-  return (
-    'PKC-' +
-    Array.from(bytes)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('')
-      .toUpperCase()
-  );
-}
+const STORAGE_KEY = 'pushkaralu_incidents_v2'
+const MY_TOKENS_KEY = 'pushkaralu_my_tokens_v1'
+let memoryIncidents = null
 
-function generateUuid() {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID();
+function normalizeLegacyIncident(inc) {
+  const statusMap = {
+    NEW: 'SUBMITTED',
+    VERIFIED: 'UNDER_REVIEW',
+    ACCEPTED: 'ACCEPTED_BY_SUPERVISOR',
+    IN_PROGRESS: 'WORK_IN_PROGRESS',
+    RESOLVED: 'VERIFIED_AND_RESOLVED',
+    CLOSED: 'VERIFIED_AND_RESOLVED',
   }
-  return '00000000-0000-4000-8000-' + Date.now().toString(16).padStart(12, '0');
-}
-
-export async function resolvePhotoUrlForStaff(pathOrUrl) {
-  if (!pathOrUrl) return null;
-  if (!isSupabaseConfigured || pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://') || pathOrUrl.startsWith('data:')) {
-    return pathOrUrl;
-  }
-  const { data } = await supabase.storage
-    .from(STORAGE_BUCKET)
-    .createSignedUrl(pathOrUrl, 300);
-  return data?.signedUrl || null;
-}
-
-export async function uploadIncidentPhoto(file, dataUrl, { scope = 'public' } = {}) {
-  if (!file) return null;
-  if (!isSupabaseConfigured) {
-    return dataUrl || null;
-  }
-
-  if (scope === 'worker') {
-    const { data: userData } = await supabase.auth.getUser();
-    const uid = userData?.user?.id;
-    if (!uid) throw new Error('Authenticated worker session required to upload completion photo.');
-    const path = `completions/${uid}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
-    const { error } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .upload(path, file, { contentType: file.type, upsert: false });
-    if (error) throw error;
-    return path;
-  }
-
-  const { data: slot, error: slotErr } = await supabase.functions.invoke('create-upload-url', {
-    body: { content_type: file.type },
-  });
-  if (slotErr || !slot?.path || !slot?.token) {
-    throw new Error('Unable to obtain signed photo upload URL.');
-  }
-
-  const { error: uploadErr } = await supabase.storage
-    .from(STORAGE_BUCKET)
-    .uploadToSignedUrl(slot.path, slot.token, file, { contentType: file.type });
-  if (uploadErr) throw uploadErr;
-
-  return slot.path;
-}
-
-export async function submitIncident(payload, { bypassOfflineQueue = false } = {}) {
-  const categoryMeta = CATEGORY_BY_CODE[payload.category];
-  if (!categoryMeta) throw new Error('Please choose a valid incident category.');
-  if (!payload.ghat_id) throw new Error('A registered ghat is required.');
-
-  const clientRequestId = payload.client_request_id || generateUuid();
-
-  if (!bypassOfflineQueue && typeof navigator !== 'undefined' && navigator.onLine === false) {
-    const queued = enqueueOfflineReport({ ...payload, client_request_id: clientRequestId });
-    return { queuedOffline: true, offlineEntry: queued };
-  }
-
-  let photographPath = payload.photograph_url || null;
-  if (payload.photoFile) {
-    photographPath = await uploadIncidentPhoto(payload.photoFile, payload.photoDataUrl, {
-      scope: 'public',
-    });
-  } else if (payload.photoDataUrl && !isSupabaseConfigured) {
-    photographPath = payload.photoDataUrl;
-  }
-
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase.functions.invoke('submit-incident', {
-      body: {
-        client_request_id: clientRequestId,
-        ghat_id: payload.ghat_id,
-        zone_id: payload.zone_id || null,
-        facility_id: payload.facility_id || null,
-        category: payload.category,
-        description: payload.description || '',
-        photograph_url: photographPath,
-        reporter_latitude: payload.reporter_latitude ?? null,
-        reporter_longitude: payload.reporter_longitude ?? null,
-      },
-    });
-    if (error) throw error;
-    return {
-      queuedOffline: false,
-      idempotentReplay: Boolean(data.idempotent_replay),
-      incident: data.incident,
-      tracking_token: data.tracking_token,
-    };
-  }
-
-  const token = generateTrackingToken();
-  const tokenHash = await sha256Hex(token);
-
-  return mutateDemoState((state) => {
-    const existing = state.incidents.find((i) => i.client_request_id === clientRequestId);
-    if (existing) {
-      return {
-        queuedOffline: false,
-        idempotentReplay: true,
-        incident: existing,
-        tracking_token: existing.tracking_token_plain_demo || null,
-      };
-    }
-
-    const dept =
-      state.departments.find((d) =>
-        d.supported_categories.includes(payload.category)
-      ) ||
-      state.departments.find((d) => d.department_code === categoryMeta.departmentCode) ||
-      null;
-
-    const codeNum = 100001 + state.incidents.length;
-    const nowIso = new Date().toISOString();
-
-    const incident = {
-      id: `inc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      client_request_id: clientRequestId,
-      incident_code: `INC-2027-${codeNum}`,
-      ghat_id: payload.ghat_id,
-      zone_id: payload.zone_id || null,
-      facility_id: payload.facility_id || null,
-      department_id: dept?.id || null,
-      category: payload.category,
-      description: String(payload.description || '').trim(),
-      photograph_url: photographPath,
-      priority: categoryMeta.defaultPriority,
-      status: 'NEW',
-      tracking_token_plain_demo: token,
-      tracking_token_hash: tokenHash,
-      duplicate_of_incident_id: null,
-      reporter_latitude: payload.reporter_latitude ?? null,
-      reporter_longitude: payload.reporter_longitude ?? null,
-      submitted_at: nowIso,
-      verified_at: null,
-      resolved_at: null,
-    };
-
-    state.incidents.unshift(incident);
-    state.incidentUpdates.push({
-      id: `upd-${Date.now()}`,
-      incident_id: incident.id,
-      actor_id: 'public-visitor',
-      previous_status: null,
-      new_status: 'NEW',
-      update_description: 'Incident submitted via public QR reporting interface.',
-      photograph_url: photographPath,
-      created_at: nowIso,
-    });
-
-    if (incident.priority === 'P0') {
-      state.emergencyEscalations.unshift({
-        id: `esc-${Date.now()}`,
-        incident_id: incident.id,
-        escalation_type: incident.category,
-        responsible_operator: 'Medical Desk Operator',
-        acknowledgement_status: 'PENDING',
-        escalation_time: nowIso,
-        acknowledgement_time: null,
-        contact_action: 'Awaiting operator acknowledgement',
-        outcome: null,
-      });
-    }
-
-    return {
-      queuedOffline: false,
-      incident,
-      tracking_token: token,
-    };
-  });
-}
-
-export async function trackIncident(incidentCode, trackingToken) {
-  const cleanCode = String(incidentCode || '').trim().toUpperCase();
-  const cleanToken = String(trackingToken || '').trim().toUpperCase();
-  if (!cleanCode || !cleanToken) {
-    throw new Error('Both Incident ID and Tracking Token are required.');
-  }
-
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase.functions.invoke('track-incident', {
-      body: { incident_code: cleanCode, tracking_token: cleanToken },
-    });
-    if (error) throw error;
-    return data;
-  }
-
-  const state = getDemoState();
-  const tokenHash = await sha256Hex(cleanToken);
-  const incident = state.incidents.find(
-    (inc) =>
-      inc.incident_code.toUpperCase() === cleanCode &&
-      (inc.tracking_token_plain_demo?.toUpperCase() === cleanToken ||
-        inc.tracking_token_hash === tokenHash)
-  );
-
-  if (!incident) {
-    throw new Error('No incident matched that Incident ID and Tracking Token.');
-  }
-
-  const ghat = state.ghats.find((g) => g.id === incident.ghat_id) || null;
-  const zone = state.zones.find((z) => z.id === incident.zone_id) || null;
-  const facility = state.facilities.find((f) => f.id === incident.facility_id) || null;
-  const department = state.departments.find((d) => d.id === incident.department_id) || null;
-  const updates = state.incidentUpdates
-    .filter((u) => u.incident_id === incident.id)
-    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-
   return {
-    incident: {
-      ...incident,
-      ghat,
-      zone,
-      facility,
-      department,
-    },
-    updates,
-  };
+    ...inc,
+    priority: normalizePriority(inc.priority),
+    status: statusMap[inc.status] || inc.status || 'SUBMITTED',
+  }
 }
 
-function hydrateDemoIncidents(state) {
-  const districtMap = Object.fromEntries(state.districts.map((d) => [d.id, d]));
-  const ghatMap = Object.fromEntries(state.ghats.map((g) => [g.id, g]));
-  const zoneMap = Object.fromEntries(state.zones.map((z) => [z.id, z]));
-  const facilityMap = Object.fromEntries(state.facilities.map((f) => [f.id, f]));
-  const deptMap = Object.fromEntries(state.departments.map((d) => [d.id, d]));
-  const workerMap = Object.fromEntries(state.workers.map((w) => [w.id, w]));
-
-  return state.incidents
-    .map((inc) => {
-      const ghat = ghatMap[inc.ghat_id] || null;
-      const district = ghat ? districtMap[ghat.district_id] || null : null;
-      const facility = facilityMap[inc.facility_id] || null;
-      const zone = zoneMap[inc.zone_id] || null;
-      const department = deptMap[inc.department_id] || null;
-      const assignments = state.assignments
-        .filter((a) => a.incident_id === inc.id)
-        .map((a) => ({ ...a, worker: workerMap[a.worker_id] || null }));
-      const updates = state.incidentUpdates
-        .filter((u) => u.incident_id === inc.id)
-        .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-      const escalation =
-        state.emergencyEscalations.find((e) => e.incident_id === inc.id) || null;
-      const duplicateCount = state.incidents.filter(
-        (other) => other.duplicate_of_incident_id === inc.id
-      ).length;
-
-      return {
-        ...inc,
-        ghat,
-        district,
-        zone,
-        facility,
-        department,
-        assignments,
-        updates,
-        escalation,
-        duplicateCount,
-        latitude: inc.reporter_latitude || facility?.latitude || ghat?.latitude || 16.98,
-        longitude: inc.reporter_longitude || facility?.longitude || ghat?.longitude || 81.78,
-      };
-    })
-    .sort((a, b) => new Date(b.submitted_at) - new Date(a.submitted_at));
-}
-
-export async function listIncidents({ limit = 100, offset = 0, status = null } = {}) {
-  if (isSupabaseConfigured) {
-    let query = supabase
-      .from('incidents')
-      .select(`
-        *,
-        ghats(*, districts(*)),
-        zones(*),
-        facilities(*),
-        departments(*),
-        assignments(*, workers(*)),
-        incident_updates(*),
-        emergency_escalations(*)
-      `)
-      .order('submitted_at', { ascending: false })
-      .range(offset, offset + limit - 1);
-
-    if (status) {
-      query = query.eq('status', status);
+function loadIncidents() {
+  if (typeof localStorage === 'undefined') {
+    if (!memoryIncidents) {
+      memoryIncidents = [...INITIAL_INCIDENTS]
     }
-
-    const { data, error } = await query;
-    if (error) throw error;
-
-    const dupIds = (data || []).map((i) => i.id);
-    const dupCountMap = {};
-    if (dupIds.length > 0) {
-      const { data: dups } = await supabase
-        .from('incidents')
-        .select('duplicate_of_incident_id')
-        .in('duplicate_of_incident_id', dupIds);
-      for (const row of dups || []) {
-        dupCountMap[row.duplicate_of_incident_id] =
-          (dupCountMap[row.duplicate_of_incident_id] || 0) + 1;
+    return memoryIncidents
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map(normalizeLegacyIncident)
       }
     }
-
-    return Promise.all(
-      (data || []).map(async (inc) => ({
-        ...inc,
-        photograph_url: await resolvePhotoUrlForStaff(inc.photograph_url),
-        ghat: inc.ghats,
-        district: inc.ghats?.districts || null,
-        zone: inc.zones,
-        facility: inc.facilities,
-        department: inc.departments,
-        assignments: (inc.assignments || []).map((a) => ({ ...a, worker: a.workers })),
-        updates: await Promise.all(
-          (inc.incident_updates || [])
-            .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
-            .map(async (u) => ({
-              ...u,
-              photograph_url: await resolvePhotoUrlForStaff(u.photograph_url),
-            }))
-        ),
-        escalation: inc.emergency_escalations?.[0] || null,
-        duplicateCount: dupCountMap[inc.id] || 0,
-        latitude: inc.reporter_latitude || inc.facilities?.latitude || inc.ghats?.latitude,
-        longitude: inc.reporter_longitude || inc.facilities?.longitude || inc.ghats?.longitude,
-      }))
-    );
+  } catch {
+    // Fallback to seed data
   }
-
-  const all = hydrateDemoIncidents(getDemoState());
-  const filtered = status ? all.filter((i) => i.status === status) : all;
-  return filtered.slice(offset, offset + limit);
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(INITIAL_INCIDENTS))
+  return INITIAL_INCIDENTS
 }
 
-export async function updateIncidentStatus(
-  incidentId,
-  newStatus,
-  { actorId = 'operator-control-room', remarks = '', departmentId = null, priority = null } = {}
-) {
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase.rpc('operator_verify_and_update_incident', {
-      p_incident_id: incidentId,
-      p_new_status: newStatus,
-      p_remarks: remarks || '',
-      p_department_id: departmentId || null,
-      p_priority: priority || null,
-    });
-    if (error) throw error;
-    return data;
+function saveIncidents(incidents) {
+  memoryIncidents = incidents
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(incidents))
   }
-
-  mutateDemoState((state) => {
-    const inc = state.incidents.find((i) => i.id === incidentId);
-    if (!inc) throw new Error('Incident not found.');
-    const prevStatus = inc.status;
-    inc.status = newStatus;
-    if (departmentId) inc.department_id = departmentId;
-    if (priority) inc.priority = priority;
-    if (newStatus === 'VERIFIED' && !inc.verified_at) inc.verified_at = new Date().toISOString();
-    if (newStatus === 'RESOLVED') inc.resolved_at = new Date().toISOString();
-
-    state.incidentUpdates.push({
-      id: `upd-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      incident_id: incidentId,
-      actor_id: actorId,
-      previous_status: prevStatus,
-      new_status: newStatus,
-      update_description: remarks || `Status updated from ${prevStatus} to ${newStatus}.`,
-      photograph_url: null,
-      created_at: new Date().toISOString(),
-    });
-
-    state.auditLogs.unshift({
-      id: `aud-${Date.now()}`,
-      actor_id: actorId,
-      action_type: 'STATUS_TRANSITION',
-      entity_type: 'incident',
-      entity_id: incidentId,
-      timestamp: new Date().toISOString(),
-      details: { previous_status: prevStatus, new_status: newStatus, remarks },
-    });
-  });
+  emitRealtimeEvent({ type: 'INCIDENTS_UPDATED', count: incidents.length })
 }
 
-export function findPotentialDuplicates(targetIncident, allIncidents) {
-  if (!targetIncident) return [];
-  const targetWords = new Set(
-    String(targetIncident.description || '')
-      .toLowerCase()
-      .split(/\W+/)
-      .filter((w) => w.length > 3)
-  );
-  const targetTime = new Date(targetIncident.submitted_at).getTime();
-
-  return allIncidents
-    .filter((other) => {
-      if (other.id === targetIncident.id) return false;
-      if (other.status === 'DUPLICATE' || other.status === 'REJECTED') return false;
-      if (other.ghat_id !== targetIncident.ghat_id) return false;
-      if (other.category !== targetIncident.category) return false;
-
-      const timeDiffMinutes = Math.abs(new Date(other.submitted_at).getTime() - targetTime) / 60000;
-      if (timeDiffMinutes > 180) return false;
-
-      const sameFacility =
-        targetIncident.facility_id && other.facility_id === targetIncident.facility_id;
-      const otherWords = String(other.description || '')
-        .toLowerCase()
-        .split(/\W+/)
-        .filter((w) => w.length > 3);
-      const overlap = otherWords.filter((w) => targetWords.has(w)).length;
-
-      return sameFacility || overlap >= 1 || timeDiffMinutes <= 45;
-    })
-    .slice(0, 5);
+export function getAllIncidents() {
+  return loadIncidents().sort(
+    (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime(),
+  )
 }
 
-export async function linkDuplicateIncident(duplicateId, primaryIncidentId) {
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase.rpc('operator_link_duplicate', {
-      p_duplicate_id: duplicateId,
-      p_primary_id: primaryIncidentId,
-    });
-    if (error) throw error;
-    return data;
+export function getMySavedTokens() {
+  if (typeof localStorage === 'undefined') return []
+  try {
+    const raw = localStorage.getItem(MY_TOKENS_KEY)
+    return raw ? JSON.parse(raw) : []
+  } catch {
+    return []
   }
-
-  mutateDemoState((state) => {
-    const dup = state.incidents.find((i) => i.id === duplicateId);
-    const primary = state.incidents.find((i) => i.id === primaryIncidentId);
-    if (!dup || !primary) throw new Error('Incident not found.');
-    const prev = dup.status;
-    dup.status = 'DUPLICATE';
-    dup.duplicate_of_incident_id = primary.id;
-    state.incidentUpdates.push({
-      id: `upd-${Date.now()}`,
-      incident_id: dup.id,
-      actor_id: 'operator-control-room',
-      previous_status: prev,
-      new_status: 'DUPLICATE',
-      update_description: `Linked as duplicate of ${primary.incident_code}.`,
-      photograph_url: null,
-      created_at: new Date().toISOString(),
-    });
-  });
 }
 
-export async function acknowledgeEmergency(escalationId, contactAction = 'Contacted medical team & 112 desk') {
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase.rpc('operator_acknowledge_escalation', {
-      p_escalation_id: escalationId,
-      p_contact_action: contactAction,
-    });
-    if (error) throw error;
-    return data;
+function saveMyToken(incident) {
+  if (typeof localStorage === 'undefined') return
+  try {
+    const list = getMySavedTokens()
+    const next = [
+      {
+        incidentCode: incident.incidentCode,
+        trackingToken: incident.trackingToken,
+        ghatName: incident.ghatName,
+        category: incident.category,
+        submittedAt: incident.submittedAt,
+      },
+      ...list.filter((item) => item.trackingToken !== incident.trackingToken),
+    ].slice(0, 12)
+    localStorage.setItem(MY_TOKENS_KEY, JSON.stringify(next))
+  } catch {
+    // Ignore storage quota errors
   }
-
-  mutateDemoState((state) => {
-    const esc = state.emergencyEscalations.find((e) => e.id === escalationId);
-    if (!esc) return;
-    esc.acknowledgement_status = 'ACKNOWLEDGED';
-    esc.acknowledgement_time = new Date().toISOString();
-    esc.contact_action = contactAction;
-  });
 }
 
-export function computeOperationalAnalytics(incidents, workers, departments) {
-  const total = incidents.length;
-  const verified = incidents.filter((i) => i.verified_at).length;
-  const resolved = incidents.filter((i) => ['RESOLVED', 'CLOSED'].includes(i.status)).length;
-  const unresolved = incidents.filter(
-    (i) => !['RESOLVED', 'CLOSED', 'REJECTED', 'DUPLICATE'].includes(i.status)
-  ).length;
-  const p0Pending = incidents.filter(
-    (i) => i.priority === 'P0' && !['RESOLVED', 'CLOSED'].includes(i.status)
-  ).length;
-
-  const verifyDurations = incidents
-    .filter((i) => i.verified_at && i.submitted_at)
-    .map((i) => (new Date(i.verified_at) - new Date(i.submitted_at)) / 60000);
-  const resolveDurations = incidents
-    .filter((i) => i.resolved_at && i.submitted_at)
-    .map((i) => (new Date(i.resolved_at) - new Date(i.submitted_at)) / 60000);
-
-  const avgAckMinutes = verifyDurations.length
-    ? Math.round(verifyDurations.reduce((a, b) => a + b, 0) / verifyDurations.length)
-    : 0;
-  const avgResolveMinutes = resolveDurations.length
-    ? Math.round(resolveDurations.reduce((a, b) => a + b, 0) / resolveDurations.length)
-    : 0;
-
-  const byCategory = {};
-  const byGhat = {};
-  for (const inc of incidents) {
-    byCategory[inc.category] = (byCategory[inc.category] || 0) + 1;
-    const ghatLabel = inc.ghat ? `${inc.ghat.ghat_code} ${inc.ghat.name}` : inc.ghat_id;
-    byGhat[ghatLabel] = (byGhat[ghatLabel] || 0) + 1;
-  }
-
-  const departmentWorkload = departments.map((dept) => {
-    const deptWorkers = workers.filter((w) => w.department_id === dept.id);
-    const activeIncidents = incidents.filter(
-      (i) =>
-        i.department_id === dept.id &&
-        !['RESOLVED', 'CLOSED', 'REJECTED', 'DUPLICATE'].includes(i.status)
-    ).length;
-    const availableWorkers = deptWorkers.filter(
-      (w) => w.availability_status === 'AVAILABLE'
-    ).length;
-    return {
-      ...dept,
-      activeIncidents,
-      totalWorkers: deptWorkers.length,
-      availableWorkers,
-    };
-  });
-
+function generateCodeAndToken() {
+  const randomNum = Math.floor(1000 + Math.random() * 8999)
+  const alpha = Math.random().toString(36).substring(2, 4).toUpperCase()
+  const tokenNum = Math.floor(1000 + Math.random() * 8999)
   return {
-    total,
-    verified,
-    resolved,
-    unresolved,
-    p0Pending,
-    avgAckMinutes,
-    avgResolveMinutes,
-    byCategory,
-    byGhat,
-    departmentWorkload,
-  };
+    id: `inc-${Date.now()}-${randomNum}`,
+    incidentCode: `PK-2027-${randomNum}`,
+    trackingToken: `TRK-${tokenNum}-${alpha}`,
+  }
+}
+
+export function createIncident(payload) {
+  const incidents = loadIncidents()
+  const routing = suggestRoutingForCategory(payload.category)
+  const { id, incidentCode, trackingToken } = generateCodeAndToken()
+  const timestamp = new Date().toISOString()
+
+  const status = routing.isEmergency ? 'ESCALATED' : 'SUBMITTED'
+  const submittedByRole = payload.submittedByRole === 'VOLUNTEER' ? 'VOLUNTEER' : 'PILGRIM'
+  const volunteerName =
+    submittedByRole === 'VOLUNTEER'
+      ? sanitizeTextInput(payload.volunteerName || 'Registered Volunteer', 80)
+      : null
+
+  const newIncident = {
+    id,
+    incidentCode,
+    trackingToken,
+    ghatCode: payload.ghatCode,
+    ghatName: sanitizeTextInput(payload.ghatName, 120),
+    districtName: sanitizeTextInput(payload.districtName, 120),
+    zoneCode: sanitizeTextInput(payload.zoneCode || 'ZA', 16),
+    zoneName: sanitizeTextInput(payload.zoneName || 'Zone A', 120),
+    facilityCode: payload.facilityCode || null,
+    facilityName: sanitizeTextInput(payload.facilityName || 'General Ghat Area', 160),
+    qrIdentifier: payload.qrIdentifier || null,
+    latitude: payload.latitude,
+    longitude: payload.longitude,
+    category: payload.category,
+    description: sanitizeTextInput(payload.description || '', 500),
+    photographUrl: payload.photographUrl || null,
+    priority: normalizePriority(payload.priority || routing.priority),
+    status,
+    departmentCode: routing.departmentCode,
+    departmentName: routing.departmentName,
+    assignedSupervisorId: null,
+    assignedSupervisorName: null,
+    assignedWorkerId: null,
+    assignedWorkerName: null,
+    submittedByRole,
+    volunteerName,
+    pilgrimConsentConfirmed:
+      submittedByRole === 'VOLUNTEER' ? Boolean(payload.pilgrimConsentConfirmed) : true,
+    submittedAt: timestamp,
+    verifiedAt: null,
+    resolvedAt: null,
+    syncState: 'SUBMITTED',
+    emergencyAcknowledged: false,
+    history: [
+      {
+        previousStatus: null,
+        newStatus: 'SUBMITTED',
+        timestamp,
+        actor:
+          submittedByRole === 'VOLUNTEER'
+            ? `Volunteer (${volunteerName}) with Pilgrim Consent`
+            : payload.sourceQr
+              ? `Public QR (${payload.sourceQr})`
+              : 'Public Mobile Report',
+        remarks:
+          submittedByRole === 'VOLUNTEER'
+            ? 'Assisted report registered with pilgrim consent.'
+            : 'Incident submitted without registration.',
+      },
+      ...(routing.isEmergency
+        ? [
+            {
+              previousStatus: 'SUBMITTED',
+              newStatus: 'ESCALATED',
+              timestamp,
+              actor: 'Priority Engine (CRITICAL)',
+              remarks: 'Immediate emergency escalation to Coordinator & Medical Desk.',
+            },
+          ]
+        : []),
+    ],
+  }
+
+  saveIncidents([newIncident, ...incidents])
+  saveMyToken(newIncident)
+
+  createNotification({
+    type: routing.isEmergency ? 'INCIDENT_ESCALATED' : 'NEW_INCIDENT',
+    title: routing.isEmergency
+      ? `Critical Alert: ${incidentCode}`
+      : `New Incident: ${incidentCode}`,
+    message: `${newIncident.ghatName} • ${newIncident.facilityName}`,
+    incidentCode,
+    targetRole: 'COORDINATOR',
+  })
+
+  return newIncident
+}
+
+export function findIncidentByTokenOrCode(query) {
+  const clean = String(query || '').trim().toUpperCase()
+  if (!clean) return null
+  return (
+    getAllIncidents().find(
+      (inc) =>
+        inc.trackingToken.toUpperCase() === clean ||
+        inc.incidentCode.toUpperCase() === clean,
+    ) || null
+  )
+}
+
+export function transitionIncident(incidentId, updates) {
+  const incidents = loadIncidents()
+  const timestamp = new Date().toISOString()
+
+  const next = incidents.map((inc) => {
+    if (inc.id !== incidentId) return inc
+    const newStatus = updates.status || inc.status
+    const historyEntry =
+      newStatus !== inc.status || updates.remarks
+        ? [
+            {
+              previousStatus: inc.status,
+              newStatus,
+              timestamp,
+              actor: updates.actor || 'Coordinator',
+              remarks: updates.remarks || `Status changed to ${newStatus}`,
+              photographUrl: updates.completionPhotoUrl || null,
+            },
+          ]
+        : []
+
+    return {
+      ...inc,
+      ...updates,
+      status: newStatus,
+      verifiedAt:
+        newStatus === 'VERIFIED_AND_RESOLVED' && !inc.verifiedAt ? timestamp : inc.verifiedAt,
+      resolvedAt:
+        newStatus === 'VERIFIED_AND_RESOLVED' && !inc.resolvedAt ? timestamp : inc.resolvedAt,
+      history: [...(inc.history || []), ...historyEntry],
+    }
+  })
+
+  saveIncidents(next)
+  return next.find((inc) => inc.id === incidentId) || null
+}
+
+export function acknowledgeEmergency(incidentId, operatorName = 'District Coordinator') {
+  return transitionIncident(incidentId, {
+    emergencyAcknowledged: true,
+    status: 'UNDER_REVIEW',
+    actor: operatorName,
+    remarks: 'Critical escalation acknowledged by Coordinator.',
+  })
+}
+
+export function escalateIncident(incidentId, reason = 'Delayed response escalation', actorName = 'Coordinator') {
+  const updated = transitionIncident(incidentId, {
+    status: 'ESCALATED',
+    priority: 'CRITICAL',
+    actor: actorName,
+    remarks: sanitizeTextInput(reason, 200),
+  })
+  if (updated) {
+    createNotification({
+      type: 'INCIDENT_ESCALATED',
+      title: `Escalated: ${updated.incidentCode}`,
+      message: `${updated.ghatName} • ${reason}`,
+      incidentCode: updated.incidentCode,
+      targetRole: 'COORDINATOR',
+    })
+  }
+  return updated
+}
+
+export function linkDuplicateIncident(duplicateId, primaryIncidentCode, actorName = 'Coordinator') {
+  return transitionIncident(duplicateId, {
+    status: 'DUPLICATE',
+    duplicateOf: primaryIncidentCode,
+    actor: actorName,
+    remarks: `Linked as duplicate of ${primaryIncidentCode}. Supporting evidence preserved.`,
+  })
+}
+
+/**
+ * Steps 9 & 10: Coordinator performs final resolution verification.
+ * Can APPROVE (-> VERIFIED_AND_RESOLVED), REWORK (-> REWORK_REQUIRED),
+ * or REQUEST_EVIDENCE (-> AWAITING_SUPERVISOR_VERIFICATION).
+ */
+export function coordinatorFinalVerification(
+  incidentId,
+  decision,
+  remarks = '',
+  coordinatorName = 'District Coordinator',
+) {
+  const target = getAllIncidents().find((i) => i.id === incidentId)
+  if (!target) return null
+
+  const cleanRemarks = sanitizeTextInput(remarks, 240)
+  const timestamp = new Date().toISOString()
+  const existingRecords = Array.isArray(target.verificationRecords)
+    ? target.verificationRecords
+    : []
+
+  if (decision === 'APPROVE') {
+    createNotification({
+      type: 'INCIDENT_RESOLVED',
+      title: `Resolved: ${target.incidentCode}`,
+      message: `Coordinator verified and closed ${target.ghatName} issue.`,
+      incidentCode: target.incidentCode,
+      targetRole: 'ALL',
+    })
+
+    return transitionIncident(incidentId, {
+      status: 'VERIFIED_AND_RESOLVED',
+      reworkReason: null,
+      verificationRecords: [
+        ...existingRecords,
+        {
+          id: `ver-${Date.now()}`,
+          verifierRole: 'COORDINATOR',
+          verifierName: coordinatorName,
+          decision: 'APPROVED',
+          remarks: cleanRemarks || 'Final resolution verified and approved by Coordinator.',
+          timestamp,
+        },
+      ],
+      actor: coordinatorName,
+      remarks: cleanRemarks || 'Final resolution verified and approved by District Coordinator.',
+    })
+  }
+
+  if (decision === 'REQUEST_EVIDENCE') {
+    const note = cleanRemarks || 'Coordinator requested clearer completion evidence.'
+    createNotification({
+      type: 'VERIFICATION_REQUIRED',
+      title: `Evidence Requested: ${target.incidentCode}`,
+      message: `${coordinatorName}: ${note}`,
+      incidentCode: target.incidentCode,
+      targetRole: 'SUPERVISOR',
+    })
+
+    return transitionIncident(incidentId, {
+      status: 'AWAITING_SUPERVISOR_VERIFICATION',
+      reworkReason: note,
+      verificationRecords: [
+        ...existingRecords,
+        {
+          id: `ver-${Date.now()}`,
+          verifierRole: 'COORDINATOR',
+          verifierName: coordinatorName,
+          decision: 'EVIDENCE_REQUESTED',
+          remarks: note,
+          timestamp,
+        },
+      ],
+      actor: coordinatorName,
+      remarks: `Coordinator requested additional evidence: ${note}`,
+    })
+  }
+
+  const reworkNote = cleanRemarks || 'Coordinator rejected resolution and returned task for rework.'
+  createNotification({
+    type: 'REWORK_REQUESTED',
+    title: `Coordinator Rework: ${target.incidentCode}`,
+    message: `${coordinatorName}: ${reworkNote}`,
+    incidentCode: target.incidentCode,
+    targetRole: 'SUPERVISOR',
+  })
+
+  return transitionIncident(incidentId, {
+    status: 'REWORK_REQUIRED',
+    reworkReason: reworkNote,
+    verificationRecords: [
+      ...existingRecords,
+      {
+        id: `ver-${Date.now()}`,
+        verifierRole: 'COORDINATOR',
+        verifierName: coordinatorName,
+        decision: 'REWORK_REQUESTED',
+        remarks: reworkNote,
+        timestamp,
+      },
+    ],
+    actor: coordinatorName,
+    remarks: `Coordinator rejected resolution — rework required: ${reworkNote}`,
+  })
 }

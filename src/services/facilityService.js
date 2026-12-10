@@ -1,386 +1,462 @@
-import { supabase, isSupabaseConfigured } from './supabase';
-import { getDemoState, mutateDemoState } from './demoStore';
+/**
+ * Facility & District -> Ghat -> Zone -> QR Reporting Point registry service.
+ */
 
-function ensureDemoZonesAndFacilitiesForGhat(state, ghat) {
-  let zones = state.zones.filter((z) => z.ghat_id === ghat.id);
-  let facilities = state.facilities.filter((f) => f.ghat_id === ghat.id);
+import {
+  ALL_FEATURED_GHATS,
+  buildGhatRecord,
+  DEMO_QR_LOCATIONS,
+  DISTRICTS,
+  getFacilitiesForGhat,
+} from '../utils/mockSeedData.js'
+import { computeLocationCode, parseQrIdentifier, sanitizeTextInput } from '../utils/qrParser.js'
 
-  if (zones.length === 0) {
-    const za = {
-      id: `${ghat.id}-za`,
-      ghat_id: ghat.id,
-      zone_code: 'ZONE-A',
-      name: 'Zone A — Main Bathing & Entry Area',
-      description: 'Primary ghat steps, washrooms, and drinking-water station.',
-    };
-    const zb = {
-      id: `${ghat.id}-zb`,
-      ghat_id: ghat.id,
-      zone_code: 'ZONE-B',
-      name: 'Zone B — Exit & Support Corridor',
-      description: 'Exit gate, waste collection, and emergency access route.',
-    };
-    zones = [za, zb];
+const CUSTOM_QR_STORAGE_KEY = 'pushkaralu_registered_qrs_v1'
+const QR_STATUS_OVERRIDES_KEY = 'pushkaralu_qr_status_v1'
 
-    const compact = ghat.ghat_code.replace('-', '');
-    facilities = [
-      {
-        id: `${ghat.id}-wr01`,
-        ghat_id: ghat.id,
-        zone_id: za.id,
-        facility_code: 'FAC-WR01',
-        facility_name: 'Washroom 01',
-        facility_type: 'SANITATION',
-        latitude: Number((ghat.latitude + 0.0003).toFixed(6)),
-        longitude: Number((ghat.longitude + 0.0002).toFixed(6)),
-        public_qr_identifier: `QR-${compact}-ZA-WR01`,
-        operational_status: 'OPERATIONAL',
-      },
-      {
-        id: `${ghat.id}-dw01`,
-        ghat_id: ghat.id,
-        zone_id: za.id,
-        facility_code: 'FAC-DW01',
-        facility_name: 'Drinking-Water Station 01',
-        facility_type: 'PUBLIC_UTILITY',
-        latitude: Number((ghat.latitude + 0.0005).toFixed(6)),
-        longitude: Number((ghat.longitude - 0.0002).toFixed(6)),
-        public_qr_identifier: `QR-${compact}-ZA-DW01`,
-        operational_status: 'OPERATIONAL',
-      },
-      {
-        id: `${ghat.id}-med01`,
-        ghat_id: ghat.id,
-        zone_id: za.id,
-        facility_code: 'FAC-MED01',
-        facility_name: 'Medical Assistance Point',
-        facility_type: 'EMERGENCY',
-        latitude: Number((ghat.latitude - 0.0002).toFixed(6)),
-        longitude: Number((ghat.longitude - 0.0003).toFixed(6)),
-        public_qr_identifier: `QR-${compact}-ZA-MED01`,
-        operational_status: 'OPERATIONAL',
-      },
-      {
-        id: `${ghat.id}-eg02`,
-        ghat_id: ghat.id,
-        zone_id: zb.id,
-        facility_code: 'FAC-EG02',
-        facility_name: 'Exit Gate 02',
-        facility_type: 'CROWD_MANAGEMENT',
-        latitude: Number((ghat.latitude - 0.0004).toFixed(6)),
-        longitude: Number((ghat.longitude + 0.0004).toFixed(6)),
-        public_qr_identifier: `QR-${compact}-ZB-EG02`,
-        operational_status: 'OPERATIONAL',
-      },
-    ];
+let memoryCustomQrs = []
+let memoryStatusOverrides = {}
+
+function loadStatusOverrides() {
+  if (typeof localStorage === 'undefined') return memoryStatusOverrides
+  try {
+    const raw = localStorage.getItem(QR_STATUS_OVERRIDES_KEY)
+    const parsed = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
   }
-
-  return { zones, facilities };
 }
 
-export async function listDistricts() {
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase.from('districts').select('*').order('name');
-    if (error) throw error;
-    return data;
+function saveStatusOverrides(overrides) {
+  memoryStatusOverrides = overrides
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(QR_STATUS_OVERRIDES_KEY, JSON.stringify(overrides))
+    } catch {
+      // Ignore storage quota errors
+    }
   }
-  return getDemoState().districts;
 }
 
-export async function listDepartments() {
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase.from('departments').select('*').order('department_name');
-    if (error) throw error;
-    return data;
-  }
-  return getDemoState().departments;
+export function listDistricts() {
+  return DISTRICTS
 }
 
-export async function listGhats({ search = '', districtId = '', limit = 500 } = {}) {
-  if (isSupabaseConfigured) {
-    let query = supabase
-      .from('ghats')
-      .select('*, districts(id, name, code)')
-      .order('ghat_code')
-      .limit(limit);
-    if (districtId) query = query.eq('district_id', districtId);
-    if (search) query = query.or(`ghat_code.ilike.%${search}%,name.ilike.%${search}%`);
-    const { data, error } = await query;
-    if (error) throw error;
-    return data.map((g) => ({ ...g, district: g.districts }));
+export function listFeaturedGhats() {
+  return ALL_FEATURED_GHATS
+}
+
+export function listCustomQrLocations() {
+  if (typeof localStorage === 'undefined') return memoryCustomQrs
+  try {
+    const raw = localStorage.getItem(CUSTOM_QR_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
   }
+}
 
-  const state = getDemoState();
-  const districtMap = Object.fromEntries(state.districts.map((d) => [d.id, d]));
-  const needle = search.trim().toLowerCase();
+function saveCustomQrLocations(entries) {
+  memoryCustomQrs = entries
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(CUSTOM_QR_STORAGE_KEY, JSON.stringify(entries))
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}
 
-  return state.ghats
-    .filter((g) => {
-      if (districtId && g.district_id !== districtId) return false;
-      if (needle) {
-        const hay = `${g.ghat_code} ${g.name} ${g.address || ''}`.toLowerCase();
-        if (!hay.includes(needle)) return false;
-      }
-      return true;
+export function listAllRegisteredQrLocations() {
+  const statusMap = loadStatusOverrides()
+  const seen = new Set()
+  const merged = []
+
+  const pushUnique = (item, isCustom) => {
+    const key = String(item.qrIdentifier || '').toUpperCase()
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    const activeOverride = Object.prototype.hasOwnProperty.call(statusMap, key)
+      ? statusMap[key]
+      : item.active !== false
+    merged.push({
+      ...item,
+      isCustom: Boolean(isCustom || item.isCustom),
+      active: Boolean(activeOverride),
     })
-    .slice(0, limit)
-    .map((g) => ({ ...g, district: districtMap[g.district_id] || null }));
+  }
+
+  listCustomQrLocations().forEach((item) => pushUnique(item, true))
+  DEMO_QR_LOCATIONS.forEach((item) => pushUnique(item, false))
+  return merged
 }
 
-export async function resolveGhatOrQr(identifier) {
-  const normalized = String(identifier || '').trim().toUpperCase();
-  if (!normalized) throw new Error('QR or Ghat identifier is required.');
+export function setQrLocationActive(qrIdentifier, active) {
+  const key = String(qrIdentifier || '').trim().toUpperCase()
+  if (!key) return null
+  const overrides = { ...loadStatusOverrides(), [key]: Boolean(active) }
+  saveStatusOverrides(overrides)
 
-  if (isSupabaseConfigured) {
-    const { data: qr } = await supabase
-      .from('qr_registry')
-      .select('*')
-      .eq('public_qr_identifier', normalized)
-      .eq('active_status', true)
-      .maybeSingle();
+  const customs = listCustomQrLocations().map((item) =>
+    String(item.qrIdentifier || '').toUpperCase() === key
+      ? { ...item, active: Boolean(active) }
+      : item,
+  )
+  saveCustomQrLocations(customs)
+  return listAllRegisteredQrLocations().find(
+    (item) => item.qrIdentifier.toUpperCase() === key,
+  ) || null
+}
 
-    let ghatId = qr?.ghat_id || null;
-    let selectedFacilityId = qr?.target_type === 'FACILITY' ? qr.target_id : null;
+export function deleteCustomQrLocation(qrIdentifier) {
+  const key = String(qrIdentifier || '').trim().toUpperCase()
+  if (!key) return false
+  const isSeededDemo = DEMO_QR_LOCATIONS.some(
+    (item) => item.qrIdentifier.toUpperCase() === key,
+  )
+  if (isSeededDemo) return false
 
-    if (!ghatId) {
-      const { data: ghatByCode } = await supabase
-        .from('ghats')
-        .select('id')
-        .eq('ghat_code', normalized)
-        .maybeSingle();
-      if (ghatByCode) ghatId = ghatByCode.id;
-    }
+  const existing = listCustomQrLocations()
+  const next = existing.filter(
+    (item) => String(item.qrIdentifier || '').toUpperCase() !== key,
+  )
+  if (next.length === existing.length) return false
+  saveCustomQrLocations(next)
 
-    if (!ghatId) throw new Error(`No registered ghat or QR found for "${normalized}".`);
+  const overrides = { ...loadStatusOverrides() }
+  delete overrides[key]
+  saveStatusOverrides(overrides)
+  return true
+}
 
-    const [{ data: ghat }, { data: zones }, { data: facilities }] = await Promise.all([
-      supabase.from('ghats').select('*, districts(*)').eq('id', ghatId).single(),
-      supabase.from('zones').select('*').eq('ghat_id', ghatId).order('zone_code'),
-      supabase.from('facilities').select('*').eq('ghat_id', ghatId).order('facility_code'),
-    ]);
-
-    const selectedFacility =
-      facilities?.find((f) => f.id === selectedFacilityId || f.public_qr_identifier === normalized) || null;
-
-    return {
-      ghat: { ...ghat, district: ghat.districts },
-      zones: zones ?? [],
-      facilities: facilities ?? [],
-      selectedFacility,
-      qrType: selectedFacility ? 'FACILITY' : 'GHAT',
-    };
-  }
-
-  const state = getDemoState();
-  const districtMap = Object.fromEntries(state.districts.map((d) => [d.id, d]));
-
-  const qrEntry = state.qrRegistry.find(
-    (q) => q.public_qr_identifier.toUpperCase() === normalized && q.active_status
-  );
-
-  let ghat = null;
-  let selectedFacility = null;
-
-  if (qrEntry) {
-    ghat = state.ghats.find((g) => g.id === qrEntry.ghat_id) || null;
-    if (qrEntry.target_type === 'FACILITY') {
-      selectedFacility = state.facilities.find((f) => f.id === qrEntry.target_id) || null;
-    }
-  } else {
-    ghat = state.ghats.find((g) => g.ghat_code.toUpperCase() === normalized) || null;
-    if (!ghat) {
-      selectedFacility =
-        state.facilities.find((f) => f.public_qr_identifier.toUpperCase() === normalized) || null;
-      if (selectedFacility) {
-        ghat = state.ghats.find((g) => g.id === selectedFacility.ghat_id) || null;
-      }
+export function normalizeManualGhatId(raw) {
+  const trimmed = sanitizeTextInput(raw, 24).toUpperCase().replace(/\s+/g, '-')
+  if (!trimmed) return ''
+  const canonical = trimmed.match(/^GH-(\d{1,3})$/)
+  if (canonical) {
+    const num = Number.parseInt(canonical[1], 10)
+    if (num >= 1 && num <= 500) {
+      return `GH-${String(num).padStart(3, '0')}`
     }
   }
+  return trimmed
+}
 
-  if (!ghat) {
-    throw new Error(`No registered ghat or QR identifier found for "${normalized}".`);
+export function checkDuplicateGhatId(ghatCodeInput, ghatNameInput = '') {
+  const normalizedId = normalizeManualGhatId(ghatCodeInput)
+  const cleanName = sanitizeTextInput(ghatNameInput, 120).toLowerCase()
+  if (!normalizedId) {
+    return { exists: false, conflict: false, existingGhatName: '' }
   }
 
-  const { zones, facilities } = ensureDemoZonesAndFacilitiesForGhat(state, ghat);
-  if (!selectedFacility && qrEntry?.target_type === 'FACILITY') {
-    selectedFacility = facilities.find((f) => f.id === qrEntry.target_id) || null;
+  const featured = ALL_FEATURED_GHATS.find(
+    (g) => g.ghatCode.toUpperCase() === normalizedId,
+  )
+  const registeredMatches = listAllRegisteredQrLocations().filter(
+    (loc) => String(loc.ghatCode || '').toUpperCase() === normalizedId,
+  )
+
+  if (!featured && registeredMatches.length === 0) {
+    return { exists: false, conflict: false, existingGhatName: '' }
   }
+
+  const knownNames = [
+    featured?.name,
+    ...registeredMatches.map((r) => r.ghatName),
+  ].filter(Boolean)
+
+  const primaryExistingName =
+    registeredMatches.find((r) => r.isCustom)?.ghatName || featured?.name || knownNames[0] || ''
+
+  const matchesKnownName =
+    !cleanName ||
+    knownNames.some((n) => sanitizeTextInput(n, 120).toLowerCase() === cleanName)
 
   return {
-    ghat: { ...ghat, district: districtMap[ghat.district_id] || null },
-    zones,
-    facilities,
-    selectedFacility,
-    qrType: selectedFacility ? 'FACILITY' : 'GHAT',
-  };
-}
-
-export async function listQrRegistry({ search = '', limit = 100 } = {}) {
-  if (isSupabaseConfigured) {
-    let query = supabase
-      .from('qr_registry')
-      .select('*, ghats(ghat_code, name)')
-      .order('public_qr_identifier')
-      .limit(limit);
-    if (search) query = query.ilike('public_qr_identifier', `%${search}%`);
-    const { data, error } = await query;
-    if (error) throw error;
-
-    const facilityIds = (data || [])
-      .filter((item) => item.target_type === 'FACILITY' && item.target_id)
-      .map((item) => item.target_id);
-
-    let facMap = {};
-    if (facilityIds.length > 0) {
-      const { data: facs } = await supabase
-        .from('facilities')
-        .select('id, facility_code, facility_name, facility_type')
-        .in('id', facilityIds);
-      facMap = Object.fromEntries((facs || []).map((f) => [f.id, f]));
-    }
-
-    return (data || []).map((item) => ({
-      ...item,
-      ghat: item.ghats || null,
-      facility: item.target_type === 'FACILITY' ? facMap[item.target_id] || null : null,
-    }));
+    exists: true,
+    conflict: !matchesKnownName,
+    existingGhatName: primaryExistingName,
   }
-
-  const state = getDemoState();
-  const ghatMap = Object.fromEntries(state.ghats.map((g) => [g.id, g]));
-  const facMap = Object.fromEntries(state.facilities.map((f) => [f.id, f]));
-  const needle = search.trim().toLowerCase();
-
-  return state.qrRegistry
-    .filter((item) => {
-      if (!needle) return true;
-      const g = ghatMap[item.ghat_id];
-      const f = facMap[item.target_id];
-      return `${item.public_qr_identifier} ${g?.ghat_code || ''} ${g?.name || ''} ${f?.facility_name || ''}`
-        .toLowerCase()
-        .includes(needle);
-    })
-    .slice(0, limit)
-    .map((item) => ({
-      ...item,
-      ghat: ghatMap[item.ghat_id] || null,
-      facility: item.target_type === 'FACILITY' ? facMap[item.target_id] || null : null,
-    }));
 }
 
-export async function registerFacilityAndQr({
-  ghatId,
-  zoneId,
-  facilityCode,
-  facilityName,
-  facilityType,
-  latitude,
-  longitude,
+/**
+ * Registers or updates a QR reporting point in the demonstration registry.
+ * Uses deterministic per-location identifiers so saving the same location
+ * updates instead of duplicating rows. Supports any valid manual Ghat ID & Name.
+ */
+export function registerQrLocation({
+  districtId = 'dist-eg',
+  districtName,
+  ghatCode = 'GH-001',
+  ghatName,
+  zoneCode = 'Z01',
+  zoneName = 'Zone A',
+  reportingPointName,
+  facilityType = 'GENERAL',
 }) {
-  const cleanCode = String(facilityCode || '').trim().toUpperCase();
-  if (!ghatId) throw new Error('A registered ghat is required.');
-  if (!cleanCode || !String(facilityName || '').trim()) {
-    throw new Error('Facility code and name are required.');
+  const cleanPoint = sanitizeTextInput(reportingPointName, 160)
+  if (!cleanPoint) {
+    throw new Error('Reporting point description is required.')
   }
 
-  if (isSupabaseConfigured) {
-    let resolvedZoneId = zoneId || null;
-    if (!resolvedZoneId) {
-      const { data: firstZone } = await supabase
-        .from('zones')
-        .select('id')
-        .eq('ghat_id', ghatId)
-        .order('zone_code')
-        .limit(1)
-        .maybeSingle();
-      resolvedZoneId = firstZone?.id || null;
-    }
-    if (!resolvedZoneId) {
-      throw new Error('Selected ghat has no zones configured. Create a zone first.');
-    }
-
-    const { data: ghatRow, error: ghatErr } = await supabase
-      .from('ghats')
-      .select('ghat_code')
-      .eq('id', ghatId)
-      .single();
-    if (ghatErr) throw ghatErr;
-
-    const compact = (ghatRow?.ghat_code || 'GH').replace('-', '');
-    const qrId = `QR-${compact}-${cleanCode}`;
-    const { data: fac, error } = await supabase
-      .from('facilities')
-      .insert({
-        ghat_id: ghatId,
-        zone_id: resolvedZoneId,
-        facility_code: cleanCode,
-        facility_name: facilityName.trim(),
-        facility_type: facilityType,
-        latitude: Number(latitude),
-        longitude: Number(longitude),
-        public_qr_identifier: qrId,
-      })
-      .select()
-      .single();
-    if (error) throw error;
-    const { error: qrError } = await supabase.from('qr_registry').insert({
-      public_qr_identifier: qrId,
-      target_type: 'FACILITY',
-      target_id: fac.id,
-      ghat_id: ghatId,
-    });
-    if (qrError) throw qrError;
-    return fac;
+  const safeGhatCode = normalizeManualGhatId(ghatCode)
+  if (!safeGhatCode) {
+    throw new Error('Ghat ID cannot be empty.')
+  }
+  if (!/^[A-Z0-9-]{2,24}$/.test(safeGhatCode)) {
+    throw new Error('Ghat ID may only contain letters, numbers, and hyphens (2-24 chars).')
   }
 
-  return mutateDemoState((state) => {
-    const ghat = state.ghats.find((g) => g.id === ghatId);
-    if (!ghat) throw new Error('Selected ghat does not exist.');
-    const resolvedZoneId = zoneId || `${ghat.id}-za`;
-    const compact = ghat.ghat_code.replace('-', '');
-    const qrId = `QR-${compact}-${cleanCode}`;
-    const fac = {
-      id: `${ghat.id}-${cleanCode.toLowerCase()}-${Date.now()}`,
-      ghat_id: ghatId,
-      zone_id: resolvedZoneId,
-      facility_code: cleanCode,
-      facility_name: facilityName.trim(),
-      facility_type: facilityType,
-      latitude: Number(latitude) || ghat.latitude,
-      longitude: Number(longitude) || ghat.longitude,
-      public_qr_identifier: qrId,
-      operational_status: 'OPERATIONAL',
-    };
-    state.facilities.push(fac);
-    state.qrRegistry.unshift({
-      id: `qr-${fac.id}`,
-      public_qr_identifier: qrId,
-      target_type: 'FACILITY',
-      target_id: fac.id,
-      ghat_id: ghatId,
-      active_status: true,
-      created_at: new Date().toISOString(),
-    });
-    return fac;
-  });
+  const canonicalMatch = safeGhatCode.match(/^GH-(\d{1,3})$/)
+  const num = canonicalMatch ? Math.min(500, Math.max(1, Number.parseInt(canonicalMatch[1], 10))) : 1
+  const ghatRecord = buildGhatRecord(num)
+
+  const cleanGhatName = sanitizeTextInput(
+    ghatName !== undefined ? ghatName : ghatRecord.name,
+    120,
+  )
+  if (!cleanGhatName) {
+    throw new Error('Ghat Name cannot be empty.')
+  }
+
+  const cleanZoneCode = sanitizeTextInput(zoneCode, 10).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'Z01'
+  const cleanZoneName = sanitizeTextInput(zoneName, 100) || 'Zone A'
+  const locCode = computeLocationCode(`${cleanZoneCode}|${cleanZoneName}|${cleanPoint}`, safeGhatCode)
+  const ghatShort = canonicalMatch
+    ? safeGhatCode.replace('GH-', 'GHAT')
+    : safeGhatCode.replace(/[^A-Z0-9]/g, '')
+  const qrIdentifier = `QR-${ghatShort}-${cleanZoneCode}-${locCode}`
+
+  const existingCustom = listCustomQrLocations().find(
+    (item) => String(item.qrIdentifier || '').toUpperCase() === qrIdentifier,
+  )
+
+  const entry = {
+    id: existingCustom?.id || `qr-${safeGhatCode.toLowerCase()}-${locCode.toLowerCase()}`,
+    qrIdentifier,
+    districtId: districtId || ghatRecord.districtId,
+    districtName: sanitizeTextInput(districtName || ghatRecord.districtName, 100),
+    ghatCode: safeGhatCode,
+    ghatName: cleanGhatName,
+    zoneCode: cleanZoneCode,
+    zoneName: cleanZoneName,
+    reportingPointName: cleanPoint,
+    facilityType,
+    latitude: ghatRecord.latitude,
+    longitude: ghatRecord.longitude,
+    isDemoData: true,
+    isCustom: true,
+    active: true,
+    createdAt: existingCustom?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }
+
+  const next = [
+    entry,
+    ...listCustomQrLocations().filter(
+      (item) => String(item.qrIdentifier || '').toUpperCase() !== qrIdentifier,
+    ),
+  ].slice(0, 100)
+  saveCustomQrLocations(next)
+
+  const overrides = { ...loadStatusOverrides(), [qrIdentifier]: true }
+  saveStatusOverrides(overrides)
+
+  return entry
 }
 
-export async function updateDepartmentCategories(departmentId, supportedCategories) {
-  if (isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from('departments')
-      .update({ supported_categories: supportedCategories })
-      .eq('id', departmentId)
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+export function listGhatsRange(start = 1, count = 50, search = '', districtId = '') {
+  const results = []
+  const query = search.trim().toLowerCase()
+
+  if (query || districtId) {
+    for (let i = 1; i <= 500; i += 1) {
+      const ghat = buildGhatRecord(i)
+      const matchesDistrict = !districtId || ghat.districtId === districtId
+      const matchesQuery =
+        !query ||
+        ghat.ghatCode.toLowerCase().includes(query) ||
+        ghat.name.toLowerCase().includes(query) ||
+        ghat.districtName.toLowerCase().includes(query)
+      if (matchesDistrict && matchesQuery) {
+        results.push(ghat)
+        if (results.length >= count) break
+      }
+    }
+    return results
   }
 
-  return mutateDemoState((state) => {
-    const dept = state.departments.find((d) => d.id === departmentId);
-    if (!dept) throw new Error('Department not found.');
-    dept.supported_categories = supportedCategories;
-    return dept;
-  });
+  const featuredCodes = new Set(ALL_FEATURED_GHATS.map((g) => g.ghatCode))
+  if (start === 1) {
+    results.push(...ALL_FEATURED_GHATS)
+  }
+  for (let i = start; i <= 500 && results.length < count; i += 1) {
+    const ghat = buildGhatRecord(i)
+    if (!featuredCodes.has(ghat.ghatCode) || start > 1) {
+      results.push(ghat)
+    }
+  }
+  return results
+}
+
+/**
+ * Validates any scanned/entered QR identifier against registered QR points,
+ * registered facility QRs, or registered Ghat codes (GH-001..GH-500).
+ * Rejects invalid or unregistered QR codes cleanly.
+ */
+export function validateAndResolveQr(rawIdentifier) {
+  const parsed = parseQrIdentifier(rawIdentifier)
+  if (!parsed.valid) {
+    return {
+      valid: false,
+      reason: 'INVALID_OR_UNREGISTERED_QR',
+      parsed,
+      hierarchy: null,
+      ghat: null,
+      facilities: [],
+      matchedFacility: null,
+    }
+  }
+
+  // 1. Check registered QR reporting points (DEMO_QR_LOCATIONS + custom registered QRs)
+  if (parsed.targetType === 'qr-point') {
+    const registered = listAllRegisteredQrLocations().find(
+      (loc) => loc.qrIdentifier.toUpperCase() === parsed.qrIdentifier && loc.active,
+    )
+    if (!registered) {
+      return {
+        valid: false,
+        reason: 'QR_NOT_FOUND_IN_REGISTRY',
+        parsed,
+        hierarchy: null,
+        ghat: null,
+        facilities: [],
+        matchedFacility: null,
+      }
+    }
+
+    const ghatMatch = String(registered.ghatCode || '').match(/^GH-(\d{1,3})$/i)
+    const num = ghatMatch ? Math.min(500, Math.max(1, Number.parseInt(ghatMatch[1], 10))) : 1
+    const baseGhat = buildGhatRecord(num)
+    const ghat = {
+      ...baseGhat,
+      id: `ghat-${String(registered.ghatCode || 'gh-001').toLowerCase()}`,
+      ghatCode: registered.ghatCode,
+      name: registered.ghatName || baseGhat.name,
+      districtId: registered.districtId || baseGhat.districtId,
+      districtName: registered.districtName || baseGhat.districtName,
+    }
+    const facilities = getFacilitiesForGhat(ghat)
+
+    return {
+      valid: true,
+      parsed: { ...parsed, ghatCode: registered.ghatCode },
+      hierarchy: {
+        district: registered.districtName,
+        ghat: `${registered.ghatCode} — ${registered.ghatName}`,
+        zone: `${registered.zoneCode} — ${registered.zoneName}`,
+        reportingPoint: registered.reportingPointName,
+        qrIdentifier: registered.qrIdentifier,
+        isDemoData: Boolean(registered.isDemoData),
+      },
+      ghat,
+      facilities,
+      matchedFacility: {
+        id: registered.id,
+        ghatCode: registered.ghatCode,
+        zoneCode: registered.zoneCode,
+        facilityCode: registered.qrIdentifier,
+        facilityName: registered.reportingPointName,
+        facilityType: registered.facilityType,
+        latitude: registered.latitude,
+        longitude: registered.longitude,
+        publicQrIdentifier: registered.qrIdentifier,
+        referencePoint: registered.zoneName,
+      },
+    }
+  }
+
+  // 2. Ghat-level, facility-level, or custom-location URL tied to a valid ghat
+  const num = Number.parseInt((parsed.ghatCode || 'GH-001').replace('GH-', ''), 10)
+  if (!num || num < 1 || num > 500) {
+    return {
+      valid: false,
+      reason: 'GHAT_OUT_OF_RANGE',
+      parsed,
+      hierarchy: null,
+      ghat: null,
+      facilities: [],
+      matchedFacility: null,
+    }
+  }
+
+  const ghat = buildGhatRecord(num)
+  const facilities = getFacilitiesForGhat(ghat)
+
+  let matchedFacility = null
+  if (parsed.targetType === 'facility') {
+    matchedFacility =
+      facilities.find((f) => f.publicQrIdentifier === parsed.facilityQr) ||
+      facilities.find((f) => f.facilityCode === parsed.facilitySuffix) ||
+      null
+    if (!matchedFacility) {
+      return {
+        valid: false,
+        reason: 'FACILITY_QR_NOT_REGISTERED',
+        parsed,
+        hierarchy: null,
+        ghat: null,
+        facilities: [],
+        matchedFacility: null,
+      }
+    }
+  }
+
+  const zone =
+    ghat.zones.find((z) => z.zoneCode === (matchedFacility?.zoneCode || parsed.zoneCode)) ||
+    ghat.zones[0]
+
+  return {
+    valid: true,
+    parsed,
+    hierarchy: {
+      district: ghat.districtName,
+      ghat: `${ghat.ghatCode} — ${ghat.name}`,
+      zone: zone ? `${zone.zoneCode} — ${zone.name}` : 'Zone A',
+      reportingPoint:
+        parsed.customLocation ||
+        matchedFacility?.facilityName ||
+        `${ghat.ghatCode} Primary Ghat Entry`,
+      qrIdentifier: parsed.qrIdentifier,
+      isDemoData: true,
+    },
+    ghat,
+    facilities,
+    matchedFacility,
+  }
+}
+
+export function resolveQrTarget(qrIdentifier) {
+  const result = validateAndResolveQr(qrIdentifier)
+  if (result.valid) {
+    return result
+  }
+  const fallbackGhat = buildGhatRecord(1)
+  return {
+    valid: false,
+    parsed: result.parsed,
+    hierarchy: {
+      district: fallbackGhat.districtName,
+      ghat: `${fallbackGhat.ghatCode} — ${fallbackGhat.name}`,
+      zone: fallbackGhat.zones[0]?.name || 'Zone A',
+      reportingPoint: 'Manual Selection Required',
+      qrIdentifier: 'MANUAL',
+      isDemoData: true,
+    },
+    ghat: fallbackGhat,
+    facilities: getFacilitiesForGhat(fallbackGhat),
+    matchedFacility: null,
+  }
 }

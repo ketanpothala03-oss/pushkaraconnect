@@ -1,102 +1,98 @@
-import { supabase, isSupabaseConfigured } from './supabase';
+/**
+ * Role-based demonstration authentication & authorization service (Sections 7, 10 & 14).
+ * Uses clear demonstration staff profiles when Supabase Auth is not configured.
+ */
 
-export const VALID_STAFF_ROLES = ['admin', 'operator', 'worker', 'volunteer'];
+import { emitRealtimeEvent } from './notificationService.js'
 
-export function getDefaultRouteForRole(role) {
-  if (role === 'admin') return '/admin';
-  if (role === 'operator') return '/operations';
-  if (role === 'worker' || role === 'volunteer') return '/worker';
-  return '/';
+const AUTH_SESSION_KEY = 'pushkaralu_auth_session_v1'
+
+export const ROLES = {
+  PILGRIM: 'PILGRIM',
+  VOLUNTEER: 'VOLUNTEER',
+  COORDINATOR: 'COORDINATOR',
+  SUPERVISOR: 'SUPERVISOR',
+  WORKER: 'WORKER',
 }
 
-export async function fetchVerifiedStaffProfile(user) {
-  if (!isSupabaseConfigured || !supabase || !user?.id) {
-    return null;
-  }
+export const DEMO_STAFF_PROFILES = [
+  {
+    id: 'usr-coord-01',
+    name: 'Anand Kumar (Demo Coordinator)',
+    role: ROLES.COORDINATOR,
+    departmentCode: 'ALL',
+    departmentName: 'District Operations Desk',
+    assignedScope: 'Demonstration District A (All Ghats)',
+    passcodeHint: 'Demo Access',
+  },
+  {
+    id: 'usr-sup-01',
+    name: 'Srinivas Rao (Demo Supervisor)',
+    role: ROLES.SUPERVISOR,
+    supervisorId: 'sup-01',
+    departmentCode: 'SANITATION',
+    departmentName: 'Sanitation & Water Zone Team',
+    assignedScope: 'GH-001 • Rajahmundry Pushkar Ghat',
+    passcodeHint: 'Demo Access',
+  },
+  {
+    id: 'usr-wrk-01',
+    name: 'Ramesh Babu K. (Demo Worker)',
+    role: ROLES.WORKER,
+    workerId: 'wrk-101',
+    departmentCode: 'WATER',
+    departmentName: 'Water Supply Department',
+    assignedScope: 'GH-024 • Kotilingala Ghat',
+    passcodeHint: 'Demo Access',
+  },
+  {
+    id: 'usr-vol-01',
+    name: 'Surya Teja P. (Demo Volunteer)',
+    role: ROLES.VOLUNTEER,
+    workerId: 'wrk-104',
+    departmentCode: 'ACCESSIBILITY',
+    departmentName: 'Pilgrim Assistance Volunteers',
+    assignedScope: 'GH-001 • Zone A',
+    passcodeHint: 'Demo Access',
+  },
+]
 
-  const { data: profile, error: profileErr } = await supabase
-    .from('user_profiles')
-    .select('id, full_name, role, department_id, is_active')
-    .eq('id', user.id)
-    .maybeSingle();
-
-  if (profileErr) {
-    throw new Error('Unable to verify staff profile from database.');
-  }
-
-  if (!profile) {
-    throw new Error('No staff profile exists for this account. Contact an administrator.');
-  }
-
-  if (profile.is_active !== true) {
-    throw new Error('This staff account is inactive. Contact an administrator.');
-  }
-
-  if (!VALID_STAFF_ROLES.includes(profile.role)) {
-    throw new Error('Staff account does not have a valid role.');
-  }
-
-  let worker = null;
-  if (profile.role === 'worker' || profile.role === 'volunteer') {
-    const { data: workerRow, error: workerErr } = await supabase
-      .from('workers')
-      .select('*, departments(*), ghats(ghat_code, name), zones(zone_code, name)')
-      .eq('auth_user_id', user.id)
-      .maybeSingle();
-
-    if (workerErr || !workerRow) {
-      throw new Error('No field worker record is linked to this account. Contact an administrator.');
-    }
-
-    worker = {
-      ...workerRow,
-      department: workerRow.departments || null,
-      ghat: workerRow.ghats || null,
-      zone: workerRow.zones || null,
-    };
-  }
-
-  return {
-    id: profile.id,
-    email: user.email || '',
-    fullName: profile.full_name,
-    role: profile.role,
-    departmentId: profile.department_id,
-    isActive: profile.is_active,
-    worker,
-  };
-}
-
-export async function signInStaff(email, password) {
-  if (!isSupabaseConfigured || !supabase) {
-    throw new Error('Supabase environment variables are not configured.');
-  }
-
-  const cleanEmail = String(email || '').trim();
-  if (!cleanEmail || !password) {
-    throw new Error('Email and password are required.');
-  }
-
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: cleanEmail,
-    password,
-  });
-
-  if (error) {
-    throw new Error(error.message || 'Invalid email or password.');
-  }
-
+export function getCurrentUser() {
+  if (typeof localStorage === 'undefined') return null
   try {
-    const staffProfile = await fetchVerifiedStaffProfile(data.user);
-    return { user: data.user, session: data.session, staffProfile };
-  } catch (verificationError) {
-    await supabase.auth.signOut().catch(() => {});
-    throw verificationError;
+    const raw = localStorage.getItem(AUTH_SESSION_KEY)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
   }
 }
 
-export async function signOutStaff() {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase.auth.signOut();
-  if (error) throw error;
+export function loginWithDemoProfile(profileId) {
+  const profile = DEMO_STAFF_PROFILES.find((p) => p.id === profileId)
+  if (!profile) {
+    throw new Error('Selected demonstration profile was not found.')
+  }
+  const session = {
+    ...profile,
+    isDemoAccount: true,
+    signedInAt: new Date().toISOString(),
+  }
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session))
+  }
+  emitRealtimeEvent({ type: 'AUTH_CHANGED', user: session })
+  return session
+}
+
+export function logoutUser() {
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem(AUTH_SESSION_KEY)
+  }
+  emitRealtimeEvent({ type: 'AUTH_CHANGED', user: null })
+}
+
+export function hasRoleAccess(user, allowedRoles = []) {
+  if (!allowedRoles || allowedRoles.length === 0) return true
+  if (!user || !user.role) return false
+  return allowedRoles.includes(user.role)
 }
