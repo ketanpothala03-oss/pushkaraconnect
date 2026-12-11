@@ -1,13 +1,25 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useState } from 'react'
-import { getAllIncidents, createIncident } from '../services/incidentService'
+import {
+  getAllIncidents,
+  createIncident,
+  createIncidentWithBackend,
+  hydrateIncidentsFromServer,
+} from '../services/incidentService'
 import {
   getAllSupervisors,
   getAllWorkers,
   getDestinationSupervisorAssignments,
+  hydrateDestinationAssignmentsFromServer,
+  hydrateWorkersAndSupervisorsFromServer,
 } from '../services/assignmentService'
-import { getAllFeedback } from '../services/feedbackService'
-import { resolveQrTarget } from '../services/facilityService'
-import { getNotifications, subscribeRealtime } from '../services/notificationService'
+import { getAllFeedback, hydrateFeedbackFromServer } from '../services/feedbackService'
+import { resolveQrTarget, syncQrRegistryFromServer } from '../services/facilityService'
+import {
+  getNotifications,
+  hydrateNotificationsFromServer,
+  subscribeRealtime,
+} from '../services/notificationService'
+import { remoteFetchFeedback, remoteFetchIncidentsPayload } from '../services/backendSync'
 import { getCurrentUser } from '../services/authService'
 import { useScreenReader } from './useScreenReader'
 import { useOfflineQueue } from './useOfflineQueue'
@@ -47,13 +59,61 @@ export function AppStateProvider({ children }) {
   }, [])
 
   const submitIncidentOnline = useCallback(
-    (payload) => {
-      const created = createIncident(payload)
-      refreshAll()
-      return created
+    async (payload) => {
+      try {
+        const created = await createIncidentWithBackend(payload)
+        refreshAll()
+        return created
+      } catch (err) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw err
+        }
+        // If backend unreachable in static-only fallback, still allow explicit error unless offline
+        if (err?.message?.includes('Failed to fetch')) {
+          throw err
+        }
+        const created = createIncident(payload)
+        refreshAll()
+        return created
+      }
     },
     [refreshAll],
   )
+
+  const syncAllFromServer = useCallback(async () => {
+    try {
+      const [incPayload, fbPayload] = await Promise.all([
+        remoteFetchIncidentsPayload().catch(() => null),
+        remoteFetchFeedback().catch(() => null),
+        syncQrRegistryFromServer().catch(() => null),
+      ])
+      if (incPayload?.ok) {
+        hydrateIncidentsFromServer(incPayload.incidents)
+        hydrateDestinationAssignmentsFromServer(incPayload.destinationSupervisors)
+        hydrateWorkersAndSupervisorsFromServer({
+          workers: incPayload.workers,
+          supervisors: incPayload.supervisors,
+        })
+        hydrateNotificationsFromServer(incPayload.notifications)
+      }
+      if (fbPayload?.ok) {
+        hydrateFeedbackFromServer(fbPayload.items)
+      }
+      refreshAll()
+    } catch {
+      // Offline / dev fallback stays active seamlessly
+    }
+  }, [refreshAll])
+
+  useEffect(() => {
+    void syncAllFromServer()
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncAllFromServer()
+      }
+    }, 25000)
+    return () => window.clearInterval(timer)
+  }, [syncAllFromServer])
 
   const offlineQueue = useOfflineQueue(submitIncidentOnline)
 

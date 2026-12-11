@@ -10,6 +10,13 @@ import {
   getFacilitiesForGhat,
 } from '../utils/mockSeedData.js'
 import { computeLocationCode, parseQrIdentifier, sanitizeTextInput } from '../utils/qrParser.js'
+import {
+  pushQrEntry,
+  pushQrStatus,
+  remoteFetchQrList,
+  remoteLookupQrById,
+  removeQrEntry,
+} from './backendSync.js'
 
 const CUSTOM_QR_STORAGE_KEY = 'pushkaralu_registered_qrs_v1'
 const QR_STATUS_OVERRIDES_KEY = 'pushkaralu_qr_status_v1'
@@ -105,6 +112,7 @@ export function setQrLocationActive(qrIdentifier, active) {
       : item,
   )
   saveCustomQrLocations(customs)
+  void pushQrStatus(key, Boolean(active))
   return listAllRegisteredQrLocations().find(
     (item) => item.qrIdentifier.toUpperCase() === key,
   ) || null
@@ -128,6 +136,7 @@ export function deleteCustomQrLocation(qrIdentifier) {
   const overrides = { ...loadStatusOverrides() }
   delete overrides[key]
   saveStatusOverrides(overrides)
+  void removeQrEntry(key)
   return true
 }
 
@@ -293,8 +302,77 @@ export function registerQrLocation({
 
   const overrides = { ...loadStatusOverrides(), [qrIdentifier]: true }
   saveStatusOverrides(overrides)
+  void pushQrEntry(entry)
 
   return entry
+}
+
+export async function registerQrLocationRemote(params) {
+  const entry = registerQrLocation(params)
+  const remoteRes = await pushQrEntry(entry)
+  if (remoteRes?.entry) {
+    const existing = listCustomQrLocations().filter(
+      (item) => String(item.qrIdentifier || '').toUpperCase() !== remoteRes.entry.qrIdentifier.toUpperCase(),
+    )
+    saveCustomQrLocations([remoteRes.entry, ...existing].slice(0, 100))
+    return { entry: remoteRes.entry, synced: true }
+  }
+  return { entry, synced: false }
+}
+
+export function mergeQrRegistryFromServer(serverPayload) {
+  if (!serverPayload || !Array.isArray(serverPayload.items)) return listAllRegisteredQrLocations()
+  const customs = serverPayload.items.filter((item) => item.isCustom)
+  const existing = listCustomQrLocations()
+  const byId = new Map()
+  customs.forEach((c) => byId.set(String(c.qrIdentifier).toUpperCase(), c))
+  existing.forEach((c) => {
+    const key = String(c.qrIdentifier || '').toUpperCase()
+    if (!byId.has(key)) byId.set(key, c)
+  })
+  saveCustomQrLocations(Array.from(byId.values()).slice(0, 100))
+
+  if (serverPayload.overrides && typeof serverPayload.overrides === 'object') {
+    saveStatusOverrides({ ...loadStatusOverrides(), ...serverPayload.overrides })
+  }
+  return listAllRegisteredQrLocations()
+}
+
+export async function syncQrRegistryFromServer() {
+  try {
+    const payload = await remoteFetchQrList()
+    return mergeQrRegistryFromServer(payload)
+  } catch {
+    return listAllRegisteredQrLocations()
+  }
+}
+
+export async function resolveQrWithBackend(rawIdentifier, urlMeta = null) {
+  try {
+    const cleanId =
+      parseQrIdentifier(rawIdentifier).qrIdentifier ||
+      String(rawIdentifier || '').trim().toUpperCase()
+    if (cleanId) {
+      const lookup = await remoteLookupQrById(cleanId)
+      if (lookup?.explicitlyDisabled) {
+        saveStatusOverrides({ ...loadStatusOverrides(), [cleanId]: false })
+      } else if (lookup?.entry) {
+        const prev = listCustomQrLocations().filter(
+          (item) => String(item.qrIdentifier || '').toUpperCase() !== cleanId,
+        )
+        if (lookup.entry.isCustom) {
+          saveCustomQrLocations([lookup.entry, ...prev].slice(0, 100))
+        }
+        saveStatusOverrides({
+          ...loadStatusOverrides(),
+          [cleanId]: lookup.entry.active !== false,
+        })
+      }
+    }
+  } catch {
+    // Fallback cleanly to local validation
+  }
+  return validateAndResolveQr(rawIdentifier, urlMeta)
 }
 
 export function listGhatsRange(start = 1, count = 50, search = '', districtId = '') {

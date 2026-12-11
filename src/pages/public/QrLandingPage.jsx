@@ -1,12 +1,13 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, MapPin, QrCode } from 'lucide-react'
 import { useAppState } from '../../hooks/useAppState'
-import { validateAndResolveQr } from '../../services/facilityService'
+import { resolveQrWithBackend, validateAndResolveQr } from '../../services/facilityService'
 import { ReportIncidentPage } from './ReportIncidentPage'
 
 /**
- * Resolves and validates /ghat/:qrId against registered qr_locations (or embedded QR URL metadata for cross-device area links).
+ * Resolves and validates /ghat/:qrId against registered qr_locations (local cache + live Vercel backend)
+ * or embedded QR URL metadata for cross-device area links.
  * Shows clear manual reporting fallback if the QR identifier is invalid or unregistered.
  */
 export function QrLandingPage() {
@@ -24,7 +25,30 @@ export function QrLandingPage() {
         : null,
     [ghatParam, ghatNameParam, locationParam],
   )
-  const validation = validateAndResolveQr(decodedId, urlMeta)
+  const [validation, setValidation] = useState(() => validateAndResolveQr(decodedId, urlMeta))
+  const [checkingServer, setCheckingServer] = useState(Boolean(decodedId))
+
+  useEffect(() => {
+    let cancelled = false
+    setValidation(validateAndResolveQr(decodedId, urlMeta))
+    if (!decodedId) {
+      setCheckingServer(false)
+      return undefined
+    }
+    setCheckingServer(true)
+    resolveQrWithBackend(decodedId, urlMeta)
+      .then((res) => {
+        if (!cancelled) {
+          setValidation(res)
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingServer(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [decodedId, urlMeta])
 
   useEffect(() => {
     if (validation.valid && decodedId) {
@@ -36,6 +60,16 @@ export function QrLandingPage() {
       setActiveQr(nextTarget)
     }
   }, [validation.valid, validation.parsed.qrIdentifier, decodedId, searchParams, urlMeta, setActiveQr])
+
+  if (!validation.valid && checkingServer) {
+    return (
+      <div className="mx-auto max-w-2xl rounded-3xl border-2 border-teal-200 bg-white p-8 text-center shadow-sm">
+        <p className="text-base font-extrabold text-teal-950">
+          Verifying QR location on server...
+        </p>
+      </div>
+    )
+  }
 
   if (!validation.valid) {
     return (

@@ -24,6 +24,7 @@ import {
   listGhatsRange,
   resolveQrTarget,
   setQrLocationActive,
+  syncQrRegistryFromServer,
 } from '../../services/facilityService'
 import { buildRegisteredPointQrUrl, validateQrTargetUrl } from '../../utils/qrParser'
 import { useAppState } from '../../hooks/useAppState'
@@ -41,6 +42,7 @@ export function AdminDirectoryPage() {
 
   useEffect(() => {
     setActiveSubContext(`admin:${activeTab}`)
+    void syncQrRegistryFromServer().then(() => setRegistryRevision((v) => v + 1))
     return () => setActiveSubContext('')
   }, [activeTab, setActiveSubContext])
 

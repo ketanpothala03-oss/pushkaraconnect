@@ -5,6 +5,7 @@
 
 import { sanitizeTextInput } from '../utils/qrParser.js'
 import { emitRealtimeEvent } from './notificationService.js'
+import { pushFeedbackCreate, pushFeedbackUpdate } from './backendSync.js'
 
 const FEEDBACK_STORAGE_KEY = 'pushkaralu_feedback_v1'
 
@@ -128,7 +129,14 @@ export function submitFeedback({
 
   const next = [entry, ...loadFeedback()]
   saveFeedback(next)
+  void pushFeedbackCreate(entry)
   return entry
+}
+
+export function hydrateFeedbackFromServer(items) {
+  if (!Array.isArray(items) || items.length === 0) return loadFeedback()
+  saveFeedback(items)
+  return items
 }
 
 export function updateFeedbackEntry(feedbackId, { status, adminNotes, actorName = 'Administrator' }) {
@@ -148,7 +156,14 @@ export function updateFeedbackEntry(feedbackId, { status, adminNotes, actorName 
   })
 
   saveFeedback(next)
-  return next.find((item) => item.id === feedbackId) || null
+  const updated = next.find((item) => item.id === feedbackId) || null
+  if (updated) {
+    void pushFeedbackUpdate(updated.feedbackCode, {
+      status: updated.status,
+      adminNotes: updated.adminNotes,
+    })
+  }
+  return updated
 }
 
 export function deleteFeedbackEntry(feedbackId) {

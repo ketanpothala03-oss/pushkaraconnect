@@ -18,6 +18,7 @@ import {
   workerUpdateTaskProgress,
 } from '../../services/assignmentService'
 import { compressImageToDataUrl } from '../../utils/imageCompress'
+import { uploadEvidencePhoto } from '../../services/backendSync'
 import { getCategoryCopy, getUiText } from '../../utils/i18n'
 import { sortIncidentsByWorkPriority } from '../../utils/workSegregation'
 import { NotificationCenter } from '../../components/common/NotificationCenter'
@@ -63,10 +64,11 @@ export function WorkerPortalPage() {
     setPhotoErrors((prev) => ({ ...prev, [incidentId]: '' }))
     try {
       const compressed = await compressImageToDataUrl(file)
+      const uploadedUrl = await uploadEvidencePhoto(compressed)
       if (kind === 'before') {
-        setBeforePhotos((prev) => ({ ...prev, [incidentId]: compressed }))
+        setBeforePhotos((prev) => ({ ...prev, [incidentId]: uploadedUrl }))
       } else {
-        setAfterPhotos((prev) => ({ ...prev, [incidentId]: compressed }))
+        setAfterPhotos((prev) => ({ ...prev, [incidentId]: uploadedUrl }))
       }
     } catch (err) {
       setPhotoErrors((prev) => ({

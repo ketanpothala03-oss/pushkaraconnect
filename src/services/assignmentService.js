@@ -6,6 +6,12 @@ import { INITIAL_SUPERVISORS, INITIAL_WORKERS } from '../utils/mockSeedData.js'
 import { sanitizeTextInput } from '../utils/qrParser.js'
 import { getAllIncidents, transitionIncident } from './incidentService.js'
 import { createNotification, emitRealtimeEvent } from './notificationService.js'
+import {
+  pushDestinationAssignment,
+  pushIncidentUpdate,
+  pushWorkerAvailability,
+  removeDestinationAssignmentRemote,
+} from './backendSync.js'
 
 const WORKERS_STORAGE_KEY = 'pushkaralu_workers_v1'
 const SUPERVISORS_STORAGE_KEY = 'pushkaralu_supervisors_v1'
@@ -110,6 +116,7 @@ export function assignSupervisorToDestination(
     },
   }
   saveDestinationSupervisorAssignments(updatedMap)
+  void pushDestinationAssignment(updatedMap[key])
 
   createNotification({
     type: 'SUPERVISOR_ASSIGNED',
@@ -137,7 +144,18 @@ export function removeSupervisorFromDestination(destinationCode) {
   const updatedMap = { ...currentMap }
   delete updatedMap[key]
   saveDestinationSupervisorAssignments(updatedMap)
+  void removeDestinationAssignmentRemote(key)
   return updatedMap
+}
+
+export function hydrateDestinationAssignmentsFromServer(mapObj) {
+  if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) return
+  saveDestinationSupervisorAssignments(mapObj)
+}
+
+export function hydrateWorkersAndSupervisorsFromServer({ workers, supervisors } = {}) {
+  if (Array.isArray(supervisors) && supervisors.length > 0) saveSupervisors(supervisors)
+  if (Array.isArray(workers) && workers.length > 0) saveWorkers(workers)
 }
 
 export function getAllSupervisors() {
@@ -197,6 +215,7 @@ export function updateWorkerAvailability(workerId, availabilityStatus) {
     w.id === workerId ? { ...w, availabilityStatus } : w,
   )
   saveWorkers(workers)
+  void pushWorkerAvailability(workerId, availabilityStatus)
   return workers
 }
 
@@ -231,6 +250,7 @@ export function assignSupervisorToIncident(
         return s
       })
       saveSupervisors(supervisors)
+      void pushIncidentUpdate(updated, { supervisors })
     }
 
     createNotification({

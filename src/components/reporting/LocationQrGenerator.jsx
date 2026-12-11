@@ -24,7 +24,8 @@ import {
   generateUniqueAreaId,
   listDistricts,
   normalizeManualGhatId,
-  registerQrLocation,
+  registerQrLocationRemote,
+  syncQrRegistryFromServer,
 } from '../../services/facilityService'
 
 export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
@@ -211,6 +212,10 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ghatIdInput, ghatNameInput, reportingPointText, selectedDistrictId, zoneCode, zoneName])
 
+  useEffect(() => {
+    void syncQrRegistryFromServer()
+  }, [])
+
   const saveAndRenderQr = async ({
     rawGhatId,
     rawGhatName,
@@ -263,7 +268,7 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
         return
       }
 
-      const saved = registerQrLocation({
+      const { entry: saved } = await registerQrLocationRemote({
         districtId: built.entry.districtId,
         districtName: built.entry.districtName,
         ghatCode: built.entry.ghatCode,

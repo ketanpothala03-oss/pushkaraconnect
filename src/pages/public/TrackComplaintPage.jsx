@@ -5,7 +5,9 @@ import { useAppState } from '../../hooks/useAppState'
 import {
   findIncidentByTokenOrCode,
   getMySavedTokens,
+  upsertIncidentFromServer,
 } from '../../services/incidentService'
+import { fetchIncidentByTrackingRemote } from '../../services/backendSync'
 import { AI_MODEL_ID, explainIncidentStatusWithAi } from '../../services/aiAssistService'
 import { getCategoryCopy } from '../../utils/i18n'
 import { StatusBadge, PriorityBadge } from '../../components/common/StatusBadge'
@@ -34,14 +36,21 @@ export function TrackComplaintPage() {
     ? incidents.find((inc) => inc.id === foundIncident.id) || foundIncident
     : null
 
-  const handleSearch = (tokenToCheck) => {
+  const handleSearch = async (tokenToCheck) => {
     const val = (tokenToCheck ?? query).trim()
     if (!val) return
     setQuery(val)
     setSearched(true)
-    const match = findIncidentByTokenOrCode(val)
-    setFoundIncident(match)
     setAiExplain(null)
+    let match = findIncidentByTokenOrCode(val)
+    if (!match) {
+      const remoteMatch = await fetchIncidentByTrackingRemote(val)
+      if (remoteMatch) {
+        upsertIncidentFromServer(remoteMatch)
+        match = remoteMatch
+      }
+    }
+    setFoundIncident(match)
   }
 
   const handleExplainStatus = async () => {

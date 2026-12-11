@@ -63,19 +63,19 @@ export function useOfflineQueue(onSubmitOnline) {
     return item
   }, [])
 
-  const flushQueue = useCallback(() => {
-    if (!isOnline || !onSubmitOnline) return []
+  const flushQueue = useCallback(async () => {
+    if (!isOnline || !onSubmitOnline || queuedReports.length === 0) return []
     const synced = []
     const remaining = []
 
-    queuedReports.forEach((item) => {
+    for (const item of queuedReports) {
       try {
-        const created = onSubmitOnline(item.payload)
+        const created = await onSubmitOnline(item.payload)
         synced.push(created)
       } catch {
         remaining.push({ ...item, syncState: 'FAILED' })
       }
-    })
+    }
 
     setQueuedReports(remaining)
     localStorage.setItem(QUEUE_KEY, JSON.stringify(remaining))

@@ -6,6 +6,7 @@ import { INITIAL_INCIDENTS } from '../utils/mockSeedData.js'
 import { normalizePriority, suggestRoutingForCategory } from '../utils/routingRules.js'
 import { sanitizeTextInput } from '../utils/qrParser.js'
 import { createNotification, emitRealtimeEvent } from './notificationService.js'
+import { pushIncidentUpdate, remoteCreateIncident, uploadEvidencePhoto } from './backendSync.js'
 
 const STORAGE_KEY = 'pushkaralu_incidents_v2'
 const MY_TOKENS_KEY = 'pushkaralu_my_tokens_v1'
@@ -245,7 +246,46 @@ export function transitionIncident(incidentId, updates) {
   })
 
   saveIncidents(next)
-  return next.find((inc) => inc.id === incidentId) || null
+  const updated = next.find((inc) => inc.id === incidentId) || null
+  if (updated) {
+    void pushIncidentUpdate(updated)
+  }
+  return updated
+}
+
+export function upsertIncidentFromServer(serverIncident) {
+  if (!serverIncident?.incidentCode) return null
+  const existing = loadIncidents()
+  const filtered = existing.filter(
+    (inc) =>
+      inc.id !== serverIncident.id &&
+      String(inc.incidentCode || '').toUpperCase() !== String(serverIncident.incidentCode).toUpperCase(),
+  )
+  saveIncidents([serverIncident, ...filtered])
+  saveMyToken(serverIncident)
+  return serverIncident
+}
+
+export function hydrateIncidentsFromServer(serverList) {
+  if (!Array.isArray(serverList) || serverList.length === 0) return loadIncidents()
+  saveIncidents(serverList.map(normalizeLegacyIncident))
+  return loadIncidents()
+}
+
+export async function createIncidentWithBackend(payload) {
+  const clientRequestId =
+    payload.clientRequestId || `req-${Date.now()}-${Math.floor(Math.random() * 10000)}`
+  const photoUrl = await uploadEvidencePhoto(payload.photographUrl)
+  const res = await remoteCreateIncident({
+    ...payload,
+    photographUrl: photoUrl,
+    clientRequestId,
+  })
+  if (res?.incident) {
+    upsertIncidentFromServer(res.incident)
+    return res.incident
+  }
+  throw new Error('Server did not confirm incident submission.')
 }
 
 export function acknowledgeEmergency(incidentId, operatorName = 'District Coordinator') {

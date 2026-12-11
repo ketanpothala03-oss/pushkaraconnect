@@ -107,6 +107,18 @@ export function markNotificationRead(notificationId) {
   emitRealtimeEvent({ type: 'NOTIFICATIONS_UPDATED' })
 }
 
+export function hydrateNotificationsFromServer(items) {
+  if (!Array.isArray(items) || items.length === 0) return
+  memoryNotifications = items
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(items))
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}
+
 export function markAllNotificationsRead(targetRole = null) {
   const next = getNotifications().map((n) =>
     !targetRole || n.targetRole === 'ALL' || n.targetRole === targetRole

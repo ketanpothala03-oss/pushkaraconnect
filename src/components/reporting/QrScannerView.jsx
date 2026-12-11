@@ -5,7 +5,8 @@ import { useAppState } from '../../hooks/useAppState'
 import {
   listAllRegisteredQrLocations,
   listFeaturedGhats,
-  validateAndResolveQr,
+  resolveQrWithBackend,
+  syncQrRegistryFromServer,
 } from '../../services/facilityService'
 
 export function QrScannerView({ onQrDetected, onManualFallback }) {
@@ -14,7 +15,17 @@ export function QrScannerView({ onQrDetected, onManualFallback }) {
   const [errorMessage, setErrorMessage] = useState('')
   const [invalidQrBanner, setInvalidQrBanner] = useState('')
   const [manualInput, setManualInput] = useState('')
-  const [registeredQrs] = useState(() => listAllRegisteredQrLocations())
+  const [registeredQrs, setRegisteredQrs] = useState(() => listAllRegisteredQrLocations())
+
+  useEffect(() => {
+    let active = true
+    syncQrRegistryFromServer().then((list) => {
+      if (active && Array.isArray(list)) setRegisteredQrs(list)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
 
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
@@ -36,9 +47,9 @@ export function QrScannerView({ onQrDetected, onManualFallback }) {
   useEffect(() => () => stopCamera(), [stopCamera])
 
   const handleDecodedValue = useCallback(
-    (rawValue) => {
+    async (rawValue) => {
       stopCamera()
-      const validation = validateAndResolveQr(rawValue)
+      const validation = await resolveQrWithBackend(rawValue)
       if (!validation.valid) {
         setInvalidQrBanner(String(rawValue).slice(0, 80))
         setErrorMessage(text.hierarchy.invalidQrDesc)

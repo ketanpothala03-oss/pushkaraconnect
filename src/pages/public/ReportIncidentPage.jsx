@@ -182,7 +182,7 @@ export function ReportIncidentPage({
     }
   }
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
     if (!locationConfirmed) {
       setFormError(text.confirmLocationError)
@@ -254,14 +254,21 @@ export function ReportIncidentPage({
       return
     }
 
-    const created = submitIncidentOnline(payload)
-    offlineQueue.clearDraft()
-    setSubmittedIncident(created)
-    setSubmitting(false)
-    screenReader.speak(text.spokenMessages.reportSubmitted, {
-      audioKey: 'report_submitted',
-      fallbackAudioKey: 'report_submitted',
-    })
+    try {
+      const created = await submitIncidentOnline(payload)
+      offlineQueue.clearDraft()
+      setSubmittedIncident(created)
+      screenReader.speak(text.spokenMessages.reportSubmitted, {
+        audioKey: 'report_submitted',
+        fallbackAudioKey: 'report_submitted',
+      })
+    } catch {
+      offlineQueue.enqueueOfflineReport(payload)
+      offlineQueue.clearDraft()
+      setQueuedNotice(true)
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const resetForm = () => {
