@@ -170,6 +170,7 @@ function attachAiMiddleware(middlewares, env) {
             text:
               `Location: ${ghatCode} (${ghatName}). Reply Language: ${languageName(language)}.\n` +
               `Visitor description: "${description || 'Inspect attached photograph only.'}"\n\n` +
+              `CRITICAL SAFETY RULE: If the description or photo involves a missing/lost child, separated family member, drowning, electrocution, unconsciousness, or urgent medical distress, set priority STRICTLY to CRITICAL (and use accessibility-help for missing person or medical-emergency / ambulance-assistance).\n` +
               `Pick the single best categoryId strictly from: ${Array.from(ALLOWED_CATEGORIES).join(', ')}.\n` +
               `Pick priority strictly from: CRITICAL, HIGH, MEDIUM, LOW.\n` +
               `Return ONLY valid JSON: {"categoryId":"...","priority":"...","reason":"short 1-sentence reason in requested language"}.`,
@@ -251,6 +252,28 @@ function attachAiMiddleware(middlewares, env) {
           },
           { role: 'user', content: `Feedback entries: ${entriesText}` },
         ]
+      } else if (action === 'segregate_works') {
+        const worksText = sanitizeText(JSON.stringify(body?.works ?? []), 3200)
+        temperature = 0.1
+        maxTokens = 2000
+        messages = [
+          {
+            role: 'system',
+            content:
+              `You are the Priority Dispatch Segregation Engine for Pushkaralu Connect.\n` +
+              `Rank open incidents strictly by real human life-safety order:\n` +
+              `TIER 1 (SOLVE 1ST - CRITICAL): Missing/lost child or separated person, medical emergencies, unconsciousness, drowning, electrocution, ambulance/stretcher.\n` +
+              `TIER 2 (URGENT HIGH): Crowd surge, broken barricades, blocked exit, live electrical hazard.\n` +
+              `TIER 3 (ESSENTIAL HIGH/MEDIUM): Drinking water outage, overflowing toilets, water flooding.\n` +
+              `TIER 4 (STANDARD MEDIUM/LOW): Routine toilet cleaning, dustbins, streetlights, repairs.\n` +
+              `Reply ONLY valid JSON in ${languageName(language)}: ` +
+              `{"summary":"1 crisp tactical sentence","items":[{"incidentCode":"PK-...","rank":1,"priority":"CRITICAL|HIGH|MEDIUM|LOW","solveFirstTag":"SOLVE 1ST • Missing Child|SOLVE 1ST • Medical Emergency|URGENT HIGH|ESSENTIAL|ROUTINE","actionNote":"1 short action sentence"}]}`,
+          },
+          {
+            role: 'user',
+            content: `Open works list: ${worksText}`,
+          },
+        ]
       } else {
         sendJson(400, { error: 'Unsupported action' })
         return
@@ -292,6 +315,27 @@ function attachAiMiddleware(middlewares, env) {
           fallback: true,
           model: OPENROUTER_MODEL,
           error: 'Model returned empty content; falling back safely.',
+        })
+        return
+      }
+
+      if (action === 'segregate_works') {
+        const parsed = parseJsonObject(content)
+        if (!parsed || !Array.isArray(parsed?.items)) {
+          sendJson(200, {
+            configured: true,
+            fallback: true,
+            model: OPENROUTER_MODEL,
+            error: 'Unstructured segregation output; using safety ranking fallback.',
+          })
+          return
+        }
+        sendJson(200, {
+          configured: true,
+          fallback: false,
+          model: OPENROUTER_MODEL,
+          summary: sanitizeText(parsed.summary || '', 260),
+          items: parsed.items.slice(0, 30),
         })
         return
       }

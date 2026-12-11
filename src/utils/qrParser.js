@@ -80,7 +80,29 @@ export function parseQrIdentifier(rawIdentifier) {
 
       const ghatPathMatch = url.pathname.match(/\/ghat\/([^/?#]+)/i)
       if (ghatPathMatch) {
-        return parseQrIdentifier(decodeURIComponent(ghatPathMatch[1]))
+        const baseParsed = parseQrIdentifier(decodeURIComponent(ghatPathMatch[1]))
+        if (!baseParsed.valid) return baseParsed
+        const ghatNameParam = sanitizeTextInput(url.searchParams.get('ghatName') || '', 120)
+        const locMeta = sanitizeTextInput(url.searchParams.get('location') || '', 160)
+        const ghatMeta = sanitizeTextInput(url.searchParams.get('ghat') || '', 24).toUpperCase()
+        if (ghatMeta || ghatNameParam || locMeta) {
+          const metaParams = new URLSearchParams()
+          if (ghatMeta) metaParams.set('ghat', ghatMeta)
+          if (ghatNameParam) metaParams.set('ghatName', ghatNameParam)
+          if (locMeta) metaParams.set('location', locMeta)
+          return {
+            ...baseParsed,
+            ghatCode: baseParsed.ghatCode || ghatMeta || null,
+            customLocation: locMeta || baseParsed.customLocation || null,
+            targetPath: `${baseParsed.targetPath}?${metaParams.toString()}`,
+            embeddedMeta: {
+              ghatCode: ghatMeta,
+              ghatName: ghatNameParam,
+              location: locMeta,
+            },
+          }
+        }
+        return baseParsed
       }
 
       if (qrParam) {
@@ -88,11 +110,14 @@ export function parseQrIdentifier(rawIdentifier) {
       }
 
       if (locationParam && ghatParam) {
-        const cleanGhat = normalizeGhatCode(ghatParam)
+        const trimmedGhat = sanitizeTextInput(ghatParam, 24).toUpperCase()
+        const cleanGhat =
+          normalizeGhatCode(ghatParam) ||
+          (/^AREA-[A-Z0-9-]{2,20}$/i.test(trimmedGhat) ? trimmedGhat : null)
         if (!cleanGhat) return emptyResult
         const cleanLocation = sanitizeTextInput(locationParam, 200)
         const locCode = computeLocationCode(cleanLocation, cleanGhat)
-        const ghatCompact = cleanGhat.replace('-', '')
+        const ghatCompact = cleanGhat.replace(/[^A-Z0-9]/g, '')
         return {
           valid: true,
           targetType: 'custom-location',
@@ -261,7 +286,10 @@ export function validateQrTargetUrl(
 
 export function buildLocationQrUrl(locationText, ghatCode = 'GH-001', origin = '', options = {}) {
   const base = getConfiguredQrBaseUrl(origin, options)
-  const cleanGhat = normalizeGhatCode(ghatCode) || 'GH-001'
+  const trimmedGhat = sanitizeTextInput(ghatCode, 24).toUpperCase()
+  const cleanGhat =
+    normalizeGhatCode(ghatCode) ||
+    (/^AREA-[A-Z0-9-]{2,20}$/i.test(trimmedGhat) ? trimmedGhat : 'GH-001')
   const cleanLocation = sanitizeTextInput(locationText, 200)
   const locCode = computeLocationCode(cleanLocation, cleanGhat)
   const params = new URLSearchParams()

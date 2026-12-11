@@ -4,6 +4,7 @@ import { AI_MODEL_ID, adviseIncidentActionWithAi } from '../../services/aiAssist
 import { useAppState } from '../../hooks/useAppState'
 import { DEPARTMENTS } from '../../utils/mockSeedData'
 import { rankWorkersForIncident } from '../../utils/routingRules'
+import { classifyLifeSafetySignal, sortIncidentsByWorkPriority } from '../../utils/workSegregation'
 import { getCategoryCopy } from '../../utils/i18n'
 import { logoutUser } from '../../services/authService'
 import {
@@ -41,14 +42,16 @@ export function SupervisorDashboardPage() {
   const activeSupervisor =
     supervisors.find((s) => s.id === selectedSupervisorId) || supervisors[0]
 
-  const supervisorIncidents = incidents.filter(
-    (inc) =>
-      inc.assignedSupervisorId === activeSupervisor?.id ||
-      (!inc.assignedSupervisorId &&
-        destinationSupervisors?.[inc.ghatCode]?.supervisorId === activeSupervisor?.id) ||
-      (inc.status === 'ASSIGNED' &&
-        !inc.assignedSupervisorId &&
-        activeSupervisor?.departmentCodes?.includes(inc.departmentCode)),
+  const supervisorIncidents = sortIncidentsByWorkPriority(
+    incidents.filter(
+      (inc) =>
+        inc.assignedSupervisorId === activeSupervisor?.id ||
+        (!inc.assignedSupervisorId &&
+          destinationSupervisors?.[inc.ghatCode]?.supervisorId === activeSupervisor?.id) ||
+        (inc.status === 'ASSIGNED' &&
+          !inc.assignedSupervisorId &&
+          activeSupervisor?.departmentCodes?.includes(inc.departmentCode)),
+    ),
   )
 
   const selectedIncident =
@@ -156,9 +159,14 @@ export function SupervisorDashboardPage() {
       {/* Split Incident List & Worker Allocation / Evidence Panel */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="space-y-3 lg:col-span-5">
-          <h2 className="text-lg font-black text-stone-950">
-            Assigned to {activeSupervisor?.name} ({supervisorIncidents.length})
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-black text-stone-950">
+              Assigned to {activeSupervisor?.name} ({supervisorIncidents.length})
+            </h2>
+            <span className="rounded-xl border border-red-300 bg-red-50 px-2.5 py-1 text-[11px] font-black text-red-950">
+              AI Priority-First Queue
+            </span>
+          </div>
 
           {supervisorIncidents.length === 0 ? (
             <div className="rounded-3xl border-2 border-dashed border-stone-300 bg-white p-6 text-center text-sm font-semibold text-stone-600">
@@ -166,9 +174,10 @@ export function SupervisorDashboardPage() {
             </div>
           ) : (
             <div className="space-y-2.5">
-              {supervisorIncidents.map((inc) => {
+              {supervisorIncidents.map((inc, idx) => {
                 const copy = getCategoryCopy(inc.category, language)
                 const active = selectedIncident?.id === inc.id
+                const safety = classifyLifeSafetySignal(inc)
                 return (
                   <button
                     key={inc.id}
@@ -177,14 +186,23 @@ export function SupervisorDashboardPage() {
                     className={`w-full rounded-2xl border-2 p-4 text-left transition ${
                       active
                         ? 'border-[#0f5e59] bg-teal-50 ring-2 ring-teal-200'
-                        : 'border-stone-200 bg-white hover:border-stone-400'
+                        : safety.isLifeSafety
+                          ? 'border-red-300 bg-red-50/40 hover:border-red-500'
+                          : 'border-stone-200 bg-white hover:border-stone-400'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-extrabold text-stone-500">
-                        {inc.incidentCode} • {inc.ghatCode}
+                        #{idx + 1} • {inc.incidentCode} • {inc.ghatCode}
                       </span>
-                      <PriorityBadge priority={inc.priority} />
+                      <div className="flex items-center gap-1.5">
+                        {safety.isLifeSafety && (
+                          <span className="rounded bg-red-700 px-1.5 py-0.5 text-[10px] font-black text-white">
+                            {safety.isMissingChild ? 'MISSING CHILD' : 'SOLVE 1ST'}
+                          </span>
+                        )}
+                        <PriorityBadge priority={inc.priority} />
+                      </div>
                     </div>
                     <div className="mt-1 text-base font-black text-stone-950">{copy.title}</div>
                     <div className="text-xs font-semibold text-stone-700">

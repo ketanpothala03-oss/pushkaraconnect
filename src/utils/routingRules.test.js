@@ -24,6 +24,7 @@ import {
   setQrLocationActive,
   deleteCustomQrLocation,
   checkDuplicateGhatId,
+  generateUniqueAreaId,
 } from '../services/facilityService.js'
 import { DEMO_STAFF_PROFILES, hasRoleAccess, ROLES } from '../services/authService.js'
 import {
@@ -304,4 +305,67 @@ test('Unified Location QR Manager: deduplication, status toggling, deletion, and
   assert.equal(sameGhatCheck.conflict, false)
 
   deleteCustomQrLocation(customManual.qrIdentifier)
+})
+
+test('generateUniqueAreaId avoids collisions and resolves cross-device area QR URLs cleanly', () => {
+  // Even for similar/same requested area name, sequential IDs do not collide
+  const firstAreaId = generateUniqueAreaId('Kovvur North Bathing Area')
+  assert.equal(firstAreaId.startsWith('AREA-'), true)
+  assert.equal(checkDuplicateGhatId(firstAreaId, 'Kovvur North Bathing Area').conflict, false)
+
+  const reg1 = registerQrLocation({
+    ghatCode: firstAreaId,
+    ghatName: 'Kovvur North Bathing Area',
+    zoneCode: 'Z01',
+    zoneName: 'Zone A',
+    reportingPointName: 'Main Drinking Water Tap',
+  })
+
+  const secondAreaId = generateUniqueAreaId('Kovvur North Bathing Area')
+  assert.notEqual(secondAreaId, firstAreaId)
+  assert.equal(checkDuplicateGhatId(secondAreaId, 'Kovvur North Bathing Area').conflict, false)
+
+  const reg2 = registerQrLocation({
+    ghatCode: secondAreaId,
+    ghatName: 'Kovvur North Bathing Area Gate 2',
+    zoneCode: 'Z02',
+    zoneName: 'Zone B',
+    reportingPointName: 'East Entrance Drinking Tap',
+  })
+  assert.notEqual(reg1.qrIdentifier, reg2.qrIdentifier)
+
+  // Cross-device fallback: delete local storage entry (simulating fresh phone/device)
+  // and verify the full generated QR URL still resolves cleanly via embedded query metadata
+  const fullGeneratedUrl = buildRegisteredPointQrUrl(reg1.qrIdentifier, 'https://pushkaralu-connect.demo', {
+    ghatCode: reg1.ghatCode,
+    ghatName: reg1.ghatName,
+    location: reg1.reportingPointName,
+  })
+  assert.equal(deleteCustomQrLocation(reg1.qrIdentifier), true)
+
+  const bareUnknown = validateAndResolveQr(reg1.qrIdentifier)
+  assert.equal(bareUnknown.valid, false)
+
+  const crossDeviceResolved = validateAndResolveQr(fullGeneratedUrl)
+  assert.equal(crossDeviceResolved.valid, true)
+  assert.equal(crossDeviceResolved.ghat.ghatCode, reg1.ghatCode)
+  assert.equal(crossDeviceResolved.ghat.name, 'Kovvur North Bathing Area')
+  assert.equal(crossDeviceResolved.hierarchy.reportingPoint, 'Main Drinking Water Tap')
+
+  // Custom area /report?location=...&ghat=AREA-... URL also parses & resolves
+  const locUrl = buildLocationQrUrl('Holding Shed 4', secondAreaId, 'https://pushkaralu-connect.demo')
+  const locResolved = validateAndResolveQr(locUrl)
+  assert.equal(locResolved.valid, true)
+  assert.equal(locResolved.ghat.ghatCode, secondAreaId)
+
+  // Explicitly deactivated QR remains rejected even with embedded metadata
+  setQrLocationActive(reg2.qrIdentifier, false)
+  const disabledUrl = buildRegisteredPointQrUrl(reg2.qrIdentifier, 'https://pushkaralu-connect.demo', {
+    ghatCode: reg2.ghatCode,
+    ghatName: reg2.ghatName,
+    location: reg2.reportingPointName,
+  })
+  assert.equal(validateAndResolveQr(disabledUrl).valid, false)
+
+  deleteCustomQrLocation(reg2.qrIdentifier)
 })

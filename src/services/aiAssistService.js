@@ -8,6 +8,7 @@
 
 import { getCategoryCopy } from '../utils/i18n.js'
 import { suggestRoutingForCategory } from '../utils/routingRules.js'
+import { classifyLifeSafetySignal, segregateWorksLocally } from '../utils/workSegregation.js'
 
 const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {}
 
@@ -232,17 +233,38 @@ export function sanitizeAiInput(value, maxLen = 800) {
 
 export function buildLocalTriageFallback({ description = '', imageDataUrl = '', language = 'en' }) {
   const cleanText = sanitizeAiInput(description, 800).toLowerCase()
+  const safety = classifyLifeSafetySignal({ description: cleanText })
   const matched = TRIAGE_RULES.find((rule) =>
     rule.keywords.some((kw) => cleanText.includes(kw.toLowerCase())),
   )
 
-  const categoryId = matched?.categoryId || 'infrastructure-repair'
+  let categoryId = matched?.categoryId || 'infrastructure-repair'
+  if (safety.isMissingChild && !matched) {
+    categoryId = 'accessibility-help'
+  } else if (safety.isMedicalEmergency && !matched) {
+    categoryId = 'medical-emergency'
+  }
+
   const routing = suggestRoutingForCategory(categoryId)
-  const priority = matched?.priority || routing.priority || 'MEDIUM'
+  const priority = safety.isLifeSafety ? 'CRITICAL' : matched?.priority || routing.priority || 'MEDIUM'
   const catCopy = getCategoryCopy(categoryId, language)
 
   let reason = `Matched "${catCopy.title}" (${priority}) from description.`
-  if (language === 'te') {
+  if (safety.isMissingChild) {
+    reason =
+      language === 'te'
+        ? 'తప్పిపోయిన పిల్లల / వ్యక్తి సమాచారం — తక్షణ CRITICAL (#1 ప్రాధాన్యత) గా గుర్తించాము.'
+        : language === 'hi'
+          ? 'लापता बच्चे / व्यक्ति की सूचना — इसे तुरंत CRITICAL (#1 प्राथमिकता) के रूप में चिह्नित किया गया है।'
+          : `Missing child / separated person safety alert — elevated to CRITICAL (#1 Solve First).`
+  } else if (safety.isMedicalEmergency) {
+    reason =
+      language === 'te'
+        ? 'వైద్య అత్యవసర పరిస్థితి — తక్షణ CRITICAL (#1 ప్రాధాన్యత) గా గుర్తించాము.'
+        : language === 'hi'
+          ? 'चिकित्सा आपातकाल — इसे तुरंत CRITICAL (#1 प्राथमिकता) के रूप में चिह्नित किया गया है।'
+          : `Medical / life-safety distress — elevated to CRITICAL (#1 Solve First) for immediate medical dispatch.`
+  } else if (language === 'te') {
     reason = matched
       ? `మీ వివరాల ఆధారంగా "${catCopy.title}" విభాగాన్ని సూచిస్తున్నాము.`
       : `సాధారణ సమస్య విభాగం "${catCopy.title}" ఎంచుకోబడింది; అవసరమైతే చిత్రాన్ని మార్చవచ్చు.`
@@ -462,6 +484,7 @@ export async function triageIncidentWithAi({
   language = 'en',
   ghatContext = {},
 }) {
+  const safety = classifyLifeSafetySignal({ description })
   try {
     const remote = await callAiEdgeFunction({
       action: 'triage_report',
@@ -470,11 +493,115 @@ export async function triageIncidentWithAi({
       language,
       ghatContext,
     })
-    if (remote && !remote.fallback && remote.triage) return remote
+    if (remote && !remote.fallback && remote.triage) {
+      if (safety.isLifeSafety && remote.triage.priority !== 'CRITICAL') {
+        return {
+          ...remote,
+          triage: {
+            ...remote.triage,
+            priority: 'CRITICAL',
+          },
+        }
+      }
+      return remote
+    }
   } catch {
     // fallback safely
   }
   return buildLocalTriageFallback({ description, imageDataUrl, language })
+}
+
+export async function segregateWorksWithAi({ incidents = [], language = 'en' }) {
+  const local = segregateWorksLocally(incidents, language)
+  const openItems = local.items
+
+  if (openItems.length === 0) {
+    return {
+      configured: false,
+      fallback: true,
+      model: AI_MODEL_ID,
+      summary: local.summary,
+      items: [],
+      buckets: local.buckets,
+    }
+  }
+
+  try {
+    const remote = await callAiEdgeFunction({
+      action: 'segregate_works',
+      language,
+      works: openItems.slice(0, 20).map((entry) => ({
+        incidentCode: entry.incident.incidentCode,
+        category: entry.incident.category,
+        priority: entry.incident.priority,
+        status: entry.incident.status,
+        ghatCode: entry.incident.ghatCode,
+        description: sanitizeAiInput(entry.incident.description || entry.incident.facilityName, 160),
+      })),
+    })
+
+    if (remote && !remote.fallback && Array.isArray(remote.items)) {
+      const aiMap = new Map(
+        remote.items.map((item) => [String(item.incidentCode || '').toUpperCase(), item]),
+      )
+
+      // Merge AI advice while keeping hard deterministic life-safety ordering on top
+      const merged = openItems
+        .map((entry) => {
+          const aiItem = aiMap.get(String(entry.incident.incidentCode || '').toUpperCase())
+          const aiScoreBoost = aiItem?.rank ? Math.max(0, 20 - Number(aiItem.rank)) : 0
+          const effectiveScore = entry.signal.isLifeSafety
+            ? entry.signal.urgencyScore
+            : Math.min(89, entry.signal.urgencyScore + Math.round(aiScoreBoost / 4))
+          return {
+            ...entry,
+            signal: {
+              ...entry.signal,
+              urgencyScore: effectiveScore,
+              tierTitle:
+                entry.signal.isLifeSafety
+                  ? entry.signal.tierTitle
+                  : sanitizeAiInput(aiItem?.solveFirstTag || entry.signal.tierTitle, 60),
+              reason: sanitizeAiInput(aiItem?.actionNote || entry.signal.reason, 180),
+              enforcedPriority: entry.signal.isLifeSafety
+                ? 'CRITICAL'
+                : ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(aiItem?.priority)
+                  ? aiItem.priority
+                  : entry.signal.enforcedPriority,
+            },
+          }
+        })
+        .sort((a, b) => b.signal.urgencyScore - a.signal.urgencyScore)
+        .map((entry, idx) => ({ ...entry, rank: idx + 1 }))
+
+      return {
+        configured: true,
+        fallback: false,
+        model: remote.model || AI_MODEL_ID,
+        summary: remote.summary || local.summary,
+        items: merged,
+        buckets: {
+          solveFirst: merged.filter((x) => x.signal.tierCode === 'SOLVE_1ST'),
+          urgentHigh: merged.filter(
+            (x) => x.signal.tierCode === 'URGENT_HIGH' || x.signal.tierCode === 'ESSENTIAL_UTILITY',
+          ),
+          standardQueue: merged.filter((x) => x.signal.tierCode === 'STANDARD'),
+          resolved: local.buckets.resolved,
+        },
+      }
+    }
+  } catch {
+    // Fall back safely to local life-safety ordering
+  }
+
+  return {
+    configured: false,
+    fallback: true,
+    model: AI_MODEL_ID,
+    summary: local.summary,
+    items: local.items,
+    buckets: local.buckets,
+  }
 }
 
 export async function askPilgrimAssistant({

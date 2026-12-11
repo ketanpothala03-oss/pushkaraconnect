@@ -144,6 +144,36 @@ export function normalizeManualGhatId(raw) {
   return trimmed
 }
 
+/**
+ * Generates a unique, non-colliding Ghat / Area ID for any requested location name
+ * so creating QRs never fails with "generated earlier" collisions.
+ */
+export function generateUniqueAreaId(areaName = '') {
+  const existingIds = new Set([
+    ...ALL_FEATURED_GHATS.map((g) => String(g.ghatCode || '').toUpperCase()),
+    ...listAllRegisteredQrLocations().map((loc) => String(loc.ghatCode || '').toUpperCase()),
+  ])
+
+  const slug = sanitizeTextInput(areaName, 60)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .split('-')
+    .filter(Boolean)
+    .slice(0, 2)
+    .join('-')
+    .slice(0, 12)
+
+  const prefix = slug ? `AREA-${slug}` : 'AREA-LOC'
+  for (let i = 1; i <= 999; i += 1) {
+    const candidate = `${prefix}-${String(i).padStart(2, '0')}`.slice(0, 24)
+    if (!existingIds.has(candidate)) {
+      return candidate
+    }
+  }
+  return `AREA-${Date.now().toString(36).toUpperCase()}`.slice(0, 24)
+}
+
 export function checkDuplicateGhatId(ghatCodeInput, ghatNameInput = '') {
   const normalizedId = normalizeManualGhatId(ghatCodeInput)
   const cleanName = sanitizeTextInput(ghatNameInput, 120).toLowerCase()
@@ -306,7 +336,7 @@ export function listGhatsRange(start = 1, count = 50, search = '', districtId = 
  * registered facility QRs, or registered Ghat codes (GH-001..GH-500).
  * Rejects invalid or unregistered QR codes cleanly.
  */
-export function validateAndResolveQr(rawIdentifier) {
+export function validateAndResolveQr(rawIdentifier, urlMeta = null) {
   const parsed = parseQrIdentifier(rawIdentifier)
   if (!parsed.valid) {
     return {
@@ -320,12 +350,72 @@ export function validateAndResolveQr(rawIdentifier) {
     }
   }
 
+  const fallbackMeta =
+    parsed.embeddedMeta ||
+    (urlMeta && (urlMeta.ghatName || urlMeta.location || urlMeta.ghatCode)
+      ? {
+          ghatCode: sanitizeTextInput(urlMeta.ghatCode || '', 24).toUpperCase(),
+          ghatName: sanitizeTextInput(urlMeta.ghatName || '', 120),
+          location: sanitizeTextInput(urlMeta.location || '', 160),
+        }
+      : null)
+
   // 1. Check registered QR reporting points (DEMO_QR_LOCATIONS + custom registered QRs)
   if (parsed.targetType === 'qr-point') {
-    const registered = listAllRegisteredQrLocations().find(
-      (loc) => loc.qrIdentifier.toUpperCase() === parsed.qrIdentifier && loc.active,
+    const allLocations = listAllRegisteredQrLocations()
+    const matchedEntry = allLocations.find(
+      (loc) => loc.qrIdentifier.toUpperCase() === parsed.qrIdentifier,
     )
+    const overrides = loadStatusOverrides()
+    const isExplicitlyDisabled =
+      (matchedEntry && !matchedEntry.active) || overrides[parsed.qrIdentifier] === false
+    const registered = matchedEntry?.active ? matchedEntry : null
+
     if (!registered) {
+      if (
+        !isExplicitlyDisabled &&
+        fallbackMeta &&
+        (fallbackMeta.ghatName || fallbackMeta.location)
+      ) {
+        const cleanCode = normalizeManualGhatId(fallbackMeta.ghatCode || 'AREA-01') || 'AREA-01'
+        const ghatMatch = cleanCode.match(/^GH-(\d{1,3})$/i)
+        const num = ghatMatch ? Math.min(500, Math.max(1, Number.parseInt(ghatMatch[1], 10))) : 1
+        const baseGhat = buildGhatRecord(num)
+        const areaDisplayName = fallbackMeta.ghatName || fallbackMeta.location || cleanCode
+        const pointName = fallbackMeta.location || areaDisplayName
+        const ghat = {
+          ...baseGhat,
+          id: `ghat-${cleanCode.toLowerCase()}`,
+          ghatCode: cleanCode,
+          name: areaDisplayName,
+        }
+        return {
+          valid: true,
+          parsed: { ...parsed, ghatCode: cleanCode, customLocation: pointName },
+          hierarchy: {
+            district: ghat.districtName,
+            ghat: `${cleanCode} — ${areaDisplayName}`,
+            zone: 'Z01 — Area Reporting Zone',
+            reportingPoint: pointName,
+            qrIdentifier: parsed.qrIdentifier,
+            isDemoData: true,
+          },
+          ghat,
+          facilities: getFacilitiesForGhat(ghat),
+          matchedFacility: {
+            id: `url-${parsed.qrIdentifier.toLowerCase()}`,
+            ghatCode: cleanCode,
+            zoneCode: 'Z01',
+            facilityCode: parsed.qrIdentifier,
+            facilityName: pointName,
+            facilityType: 'GENERAL',
+            latitude: ghat.latitude,
+            longitude: ghat.longitude,
+            publicQrIdentifier: parsed.qrIdentifier,
+            referencePoint: 'Area Reporting Point',
+          },
+        }
+      }
       return {
         valid: false,
         reason: 'QR_NOT_FOUND_IN_REGISTRY',
@@ -378,9 +468,11 @@ export function validateAndResolveQr(rawIdentifier) {
     }
   }
 
-  // 2. Ghat-level, facility-level, or custom-location URL tied to a valid ghat
-  const num = Number.parseInt((parsed.ghatCode || 'GH-001').replace('GH-', ''), 10)
-  if (!num || num < 1 || num > 500) {
+  // 2. Ghat-level, facility-level, or custom-location URL tied to a valid ghat or custom area
+  const rawGhatCode = String(parsed.ghatCode || 'GH-001').toUpperCase()
+  const isCustomArea = /^AREA-[A-Z0-9-]+$/i.test(rawGhatCode)
+  const num = isCustomArea ? 1 : Number.parseInt(rawGhatCode.replace('GH-', ''), 10)
+  if (!isCustomArea && (!num || num < 1 || num > 500)) {
     return {
       valid: false,
       reason: 'GHAT_OUT_OF_RANGE',
@@ -392,7 +484,15 @@ export function validateAndResolveQr(rawIdentifier) {
     }
   }
 
-  const ghat = buildGhatRecord(num)
+  const baseGhat = buildGhatRecord(num)
+  const ghat = isCustomArea
+    ? {
+        ...baseGhat,
+        id: `ghat-${rawGhatCode.toLowerCase()}`,
+        ghatCode: rawGhatCode,
+        name: parsed.embeddedMeta?.ghatName || parsed.customLocation || rawGhatCode,
+      }
+    : baseGhat
   const facilities = getFacilitiesForGhat(ghat)
 
   let matchedFacility = null

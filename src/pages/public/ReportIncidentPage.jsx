@@ -22,6 +22,7 @@ import { TrackingReceipt } from '../../components/reporting/TrackingReceipt'
 import { compressImageToDataUrl } from '../../utils/imageCompress'
 import { getCategoryCopy } from '../../utils/i18n'
 import { suggestRoutingForCategory } from '../../utils/routingRules'
+import { classifyLifeSafetySignal } from '../../utils/workSegregation'
 import {
   listDistricts,
   listFeaturedGhats,
@@ -207,7 +208,21 @@ export function ReportIncidentPage({
     setFormError('')
     setSubmitting(true)
 
-    const effectiveCategory = selectedCategory || 'infrastructure-repair'
+    const baseCategory = selectedCategory || 'infrastructure-repair'
+    const safety = classifyLifeSafetySignal({
+      category: baseCategory,
+      description: description.trim(),
+    })
+    let effectiveCategory = baseCategory
+    if (!selectedCategory) {
+      if (safety.isMissingChild) effectiveCategory = 'accessibility-help'
+      else if (safety.isMedicalEmergency) effectiveCategory = 'medical-emergency'
+    }
+    const autoPriority =
+      safety.isLifeSafety || aiSuggestion?.triage?.priority === 'CRITICAL'
+        ? 'CRITICAL'
+        : aiSuggestion?.triage?.priority || undefined
+
     const payload = {
       ghatCode: hierarchyGhat.ghatCode,
       ghatName: hierarchyGhat.name,
@@ -220,6 +235,7 @@ export function ReportIncidentPage({
       latitude: selectedFacility?.latitude || hierarchyGhat.latitude,
       longitude: selectedFacility?.longitude || hierarchyGhat.longitude,
       category: effectiveCategory,
+      priority: autoPriority,
       description: description.trim(),
       photographUrl: photoDataUrl,
       sourceQr: locationParam

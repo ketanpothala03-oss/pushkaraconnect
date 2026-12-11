@@ -21,6 +21,7 @@ import {
 } from '../../utils/qrParser'
 import {
   checkDuplicateGhatId,
+  generateUniqueAreaId,
   listDistricts,
   normalizeManualGhatId,
   registerQrLocation,
@@ -30,13 +31,15 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
   const districts = listDistricts()
 
   const [selectedDistrictId, setSelectedDistrictId] = useState(districts[0].id)
-  const [ghatIdInput, setGhatIdInput] = useState('GH-001')
-  const [ghatNameInput, setGhatNameInput] = useState('Rajahmundry Pushkar Ghat')
-  const [zoneCode, setZoneCode] = useState('Z02')
-  const [zoneName, setZoneName] = useState('Sanitation Zone 02')
+  const [quickAreaInput, setQuickAreaInput] = useState('')
+  const [ghatIdInput, setGhatIdInput] = useState(() => generateUniqueAreaId('Pushkar Area'))
+  const [ghatNameInput, setGhatNameInput] = useState('Pushkar Ghat Service Point')
+  const [zoneCode, setZoneCode] = useState('Z01')
+  const [zoneName, setZoneName] = useState('Main Access Zone')
   const [reportingPointText, setReportingPointText] = useState(
-    'Sanitation & Drinking Water Point 03',
+    'Sanitation & Drinking Water Point',
   )
+  const [autoResolveCollision, setAutoResolveCollision] = useState(true)
 
   const [previewEntry, setPreviewEntry] = useState(null)
   const [qrDataUrl, setQrDataUrl] = useState('')
@@ -208,28 +211,41 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ghatIdInput, ghatNameInput, reportingPointText, selectedDistrictId, zoneCode, zoneName])
 
-  const handleSubmit = async (event) => {
-    event.preventDefault()
-    setSuccessMsg('')
+  const saveAndRenderQr = async ({
+    rawGhatId,
+    rawGhatName,
+    rawZoneCode,
+    rawZoneName,
+    rawPointText,
+    allowAutoUniqueId = false,
+  }) => {
+    let normalizedGhat = normalizeManualGhatId(rawGhatId)
+    const trimmedName = sanitizeTextInput(rawGhatName, 120)
+    const trimmedZone = sanitizeTextInput(rawZoneCode, 10)
+    const trimmedZoneName = sanitizeTextInput(rawZoneName, 100)
+    const trimmedPoint = sanitizeTextInput(rawPointText, 160)
 
-    const normalizedGhat = normalizeManualGhatId(ghatIdInput)
-    const trimmedName = sanitizeTextInput(ghatNameInput, 120)
-    const trimmedZone = sanitizeTextInput(zoneName, 100)
-    const trimmedPoint = sanitizeTextInput(reportingPointText, 160)
+    const dup = checkDuplicateGhatId(normalizedGhat, trimmedName)
+    let collisionNote = ''
+    if (dup.conflict) {
+      if (allowAutoUniqueId) {
+        const previousId = normalizedGhat
+        normalizedGhat = generateUniqueAreaId(trimmedName || trimmedPoint)
+        collisionNote = ` Assigned fresh Area ID "${normalizedGhat}" because "${previousId}" belonged to "${dup.existingGhatName}".`
+      } else {
+        setDuplicateWarning(
+          `Ghat ID "${normalizedGhat}" already belongs to "${dup.existingGhatName}". Click "Use Fresh Area ID" or enable auto-unique ID.`,
+        )
+        setError(`Duplicate Ghat ID "${normalizedGhat}" conflicts with "${dup.existingGhatName}".`)
+        return
+      }
+    }
 
     if (normalizedGhat) setGhatIdInput(normalizedGhat)
     setGhatNameInput(trimmedName)
-    if (trimmedZone) setZoneName(trimmedZone)
+    if (trimmedZone) setZoneCode(trimmedZone.toUpperCase())
+    if (trimmedZoneName) setZoneName(trimmedZoneName)
     setReportingPointText(trimmedPoint)
-
-    const dup = checkDuplicateGhatId(normalizedGhat, trimmedName)
-    if (dup.conflict) {
-      setDuplicateWarning(
-        `Duplicate Ghat ID blocked: "${normalizedGhat}" already belongs to "${dup.existingGhatName}". Enter a distinct Ghat ID or match the registered Ghat Name.`,
-      )
-      setError(`Duplicate Ghat ID "${normalizedGhat}" conflicts with "${dup.existingGhatName}".`)
-      return
-    }
 
     setIsGenerating(true)
 
@@ -239,8 +255,8 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
         trimmedName,
         trimmedPoint,
         activeDistrict,
-        zoneCode,
-        trimmedZone,
+        trimmedZone || zoneCode,
+        trimmedZoneName || zoneName,
       )
       if (!built.valid) {
         setError(built.error)
@@ -275,11 +291,12 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
       })
 
       setError('')
+      setDuplicateWarning('')
       setPreviewEntry(saved)
       setQrDataUrl(dataUrl)
       setEncodedUrl(urlCheck.url)
       setSuccessMsg(
-        `Saved QR "${saved.qrIdentifier}" for ${saved.ghatCode} (${saved.ghatName}).`,
+        `Saved QR "${saved.qrIdentifier}" for ${saved.ghatCode} (${saved.ghatName}).${collisionNote}`,
       )
       setCopied(false)
 
@@ -293,6 +310,37 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
     } finally {
       setIsGenerating(false)
     }
+  }
+
+  const handleQuickAreaGenerate = async () => {
+    const cleanArea = sanitizeTextInput(quickAreaInput, 120)
+    if (!cleanArea) {
+      setError('Enter any Requested Area / Location Name above (e.g. "Pushkar Ghat Gate 2").')
+      return
+    }
+    setSuccessMsg('')
+    const freshId = generateUniqueAreaId(cleanArea)
+    await saveAndRenderQr({
+      rawGhatId: freshId,
+      rawGhatName: cleanArea,
+      rawZoneCode: 'Z01',
+      rawZoneName: 'Main Zone',
+      rawPointText: cleanArea,
+      allowAutoUniqueId: true,
+    })
+  }
+
+  const handleSubmit = async (event) => {
+    event.preventDefault()
+    setSuccessMsg('')
+    await saveAndRenderQr({
+      rawGhatId: ghatIdInput,
+      rawGhatName: ghatNameInput,
+      rawZoneCode: zoneCode,
+      rawZoneName: zoneName,
+      rawPointText: reportingPointText,
+      allowAutoUniqueId: autoResolveCollision,
+    })
   }
 
   const handleCopyUrl = async () => {
@@ -346,6 +394,43 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-12 items-start">
         <form onSubmit={handleSubmit} className="space-y-4 md:col-span-7">
+          {/* Quick 1-Step Requested Area QR Generator */}
+          <div className="space-y-2.5 rounded-2xl border-2 border-teal-400 bg-teal-50/75 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="quick-requested-area-input"
+                className="text-xs font-black uppercase tracking-wide text-[#0b3f3c]"
+              >
+                Easy Quick QR — Any Requested Area / Location
+              </label>
+              <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-black text-teal-900 border border-teal-200">
+                No ID Conflicts
+              </span>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                id="quick-requested-area-input"
+                type="text"
+                value={quickAreaInput}
+                onChange={(e) => setQuickAreaInput(e.target.value)}
+                placeholder="Type area name (e.g. Pushkar Ghat Gate 2 / Nuzvid Washroom)"
+                className="min-h-[46px] flex-1 rounded-xl border-2 border-teal-300 bg-white px-3.5 text-sm font-bold text-stone-950 focus:border-[#0f5e59]"
+              />
+              <button
+                type="button"
+                disabled={isGenerating || !quickAreaInput.trim()}
+                onClick={handleQuickAreaGenerate}
+                className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-[#b45309] px-4 py-2 text-xs sm:text-sm font-black text-white shadow-sm hover:bg-[#92400e] disabled:opacity-50"
+              >
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                <span>Create Area QR</span>
+              </button>
+            </div>
+            <p className="text-[11px] font-semibold text-teal-900">
+              Automatically assigns a fresh unique Area ID so previously generated QRs never block new areas.
+            </p>
+          </div>
+
           {/* 1. District Selection */}
           <div className="space-y-1.5">
             <div className="text-xs font-extrabold uppercase text-stone-600">
@@ -371,8 +456,21 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
 
           {/* 2. Manual Ghat Entry (Ghat ID + Ghat Name) */}
           <div className="space-y-2 rounded-2xl border border-stone-200 bg-[#fdfaf4] p-3.5">
-            <div className="text-xs font-extrabold uppercase text-stone-600">
-              2. Ghat Details (Manual Input)
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold uppercase text-stone-600">
+                2. Ghat / Area Details (Manual Input)
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setGhatIdInput(generateUniqueAreaId(ghatNameInput))
+                  setError('')
+                  setSuccessMsg('')
+                }}
+                className="rounded-lg border border-teal-400 bg-white px-2.5 py-1 text-[11px] font-black text-teal-900 hover:bg-teal-50"
+              >
+                + Auto New Unique ID
+              </button>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -426,16 +524,38 @@ export function LocationQrGenerator({ onGenerated, onOpenProblemPortal }) {
                   <span>{duplicateWarning}</span>
                 </span>
                 {existingGhatHint && (
-                  <button
-                    type="button"
-                    onClick={() => setGhatNameInput(existingGhatHint)}
-                    className="rounded-lg bg-amber-700 px-2.5 py-1 text-[11px] font-black text-white hover:bg-amber-800"
-                  >
-                    Use Registered Name
-                  </button>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGhatIdInput(generateUniqueAreaId(ghatNameInput))
+                        setError('')
+                      }}
+                      className="rounded-lg bg-[#0f5e59] px-2.5 py-1 text-[11px] font-black text-white hover:bg-[#0b4743]"
+                    >
+                      Use Fresh Area ID
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGhatNameInput(existingGhatHint)}
+                      className="rounded-lg bg-amber-700 px-2.5 py-1 text-[11px] font-black text-white hover:bg-amber-800"
+                    >
+                      Use Registered Name
+                    </button>
+                  </div>
                 )}
               </div>
             )}
+
+            <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs font-bold text-stone-700">
+              <input
+                type="checkbox"
+                checked={autoResolveCollision}
+                onChange={(e) => setAutoResolveCollision(e.target.checked)}
+                className="h-4 w-4 accent-[#0f5e59]"
+              />
+              <span>Auto-assign a unique Area ID if this Ghat ID was generated earlier for a different place</span>
+            </label>
           </div>
 
           {/* 3. Zone Code & Name */}

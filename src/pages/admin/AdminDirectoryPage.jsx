@@ -236,7 +236,7 @@ export function AdminDirectoryPage() {
             />
             <div>
               <div className="inline-block rounded-full bg-teal-100 px-3 py-0.5 text-[11px] font-black uppercase text-teal-950">
-                Coordinator Tool • {currentUser?.role || 'COORDINATOR'}
+                Location QR Tool • {currentUser?.role || 'OPEN ACCESS'}
               </div>
               <h1 className="mt-1 text-2xl sm:text-3xl font-black text-[#0b3f3c]">
                 Location QR Manager

@@ -1,25 +1,41 @@
-import { useEffect } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useEffect, useMemo } from 'react'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, MapPin, QrCode } from 'lucide-react'
 import { useAppState } from '../../hooks/useAppState'
 import { validateAndResolveQr } from '../../services/facilityService'
 import { ReportIncidentPage } from './ReportIncidentPage'
 
 /**
- * Resolves and validates /ghat/:qrId against registered qr_locations.
+ * Resolves and validates /ghat/:qrId against registered qr_locations (or embedded QR URL metadata for cross-device area links).
  * Shows clear manual reporting fallback if the QR identifier is invalid or unregistered.
  */
 export function QrLandingPage() {
   const { qrId } = useParams()
+  const [searchParams] = useSearchParams()
   const { setActiveQr, text } = useAppState()
   const decodedId = qrId ? decodeURIComponent(qrId) : ''
-  const validation = validateAndResolveQr(decodedId)
+  const ghatParam = searchParams.get('ghat') || ''
+  const ghatNameParam = searchParams.get('ghatName') || ''
+  const locationParam = searchParams.get('location') || ''
+  const urlMeta = useMemo(
+    () =>
+      ghatParam || ghatNameParam || locationParam
+        ? { ghatCode: ghatParam, ghatName: ghatNameParam, location: locationParam }
+        : null,
+    [ghatParam, ghatNameParam, locationParam],
+  )
+  const validation = validateAndResolveQr(decodedId, urlMeta)
 
   useEffect(() => {
     if (validation.valid && decodedId) {
-      setActiveQr(validation.parsed.qrIdentifier || decodedId.toUpperCase())
+      const qs = searchParams.toString()
+      const nextTarget =
+        urlMeta && qs
+          ? `/ghat/${encodeURIComponent(validation.parsed.qrIdentifier || decodedId.toUpperCase())}?${qs}`
+          : validation.parsed.qrIdentifier || decodedId.toUpperCase()
+      setActiveQr(nextTarget)
     }
-  }, [validation.valid, validation.parsed.qrIdentifier, decodedId, setActiveQr])
+  }, [validation.valid, validation.parsed.qrIdentifier, decodedId, searchParams, urlMeta, setActiveQr])
 
   if (!validation.valid) {
     return (

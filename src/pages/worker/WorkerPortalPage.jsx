@@ -19,6 +19,7 @@ import {
 } from '../../services/assignmentService'
 import { compressImageToDataUrl } from '../../utils/imageCompress'
 import { getCategoryCopy, getUiText } from '../../utils/i18n'
+import { sortIncidentsByWorkPriority } from '../../utils/workSegregation'
 import { NotificationCenter } from '../../components/common/NotificationCenter'
 import { StatusBadge, PriorityBadge } from '../../components/common/StatusBadge'
 
@@ -43,11 +44,13 @@ export function WorkerPortalPage() {
   const [photoErrors, setPhotoErrors] = useState({})
 
   const activeWorker = workers.find((w) => w.id === selectedWorkerId) || workers[0]
-  const myTasks = incidents.filter(
-    (inc) =>
-      inc.assignedWorkerId === activeWorker?.id &&
-      inc.status !== 'VERIFIED_AND_RESOLVED' &&
-      inc.status !== 'REJECTED',
+  const myTasks = sortIncidentsByWorkPriority(
+    incidents.filter(
+      (inc) =>
+        inc.assignedWorkerId === activeWorker?.id &&
+        inc.status !== 'VERIFIED_AND_RESOLVED' &&
+        inc.status !== 'REJECTED',
+    ),
   )
 
   const handleAvailabilityChange = (nextStatus) => {

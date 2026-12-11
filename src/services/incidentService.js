@@ -110,7 +110,9 @@ export function createIncident(payload) {
   const { id, incidentCode, trackingToken } = generateCodeAndToken()
   const timestamp = new Date().toISOString()
 
-  const status = routing.isEmergency ? 'ESCALATED' : 'SUBMITTED'
+  const requestedPriority = payload.priority ? normalizePriority(payload.priority) : routing.priority
+  const isCriticalIncident = routing.isEmergency || requestedPriority === 'CRITICAL'
+  const status = isCriticalIncident ? 'ESCALATED' : 'SUBMITTED'
   const submittedByRole = payload.submittedByRole === 'VOLUNTEER' ? 'VOLUNTEER' : 'PILGRIM'
   const volunteerName =
     submittedByRole === 'VOLUNTEER'
@@ -134,7 +136,7 @@ export function createIncident(payload) {
     category: payload.category,
     description: sanitizeTextInput(payload.description || '', 500),
     photographUrl: payload.photographUrl || null,
-    priority: normalizePriority(payload.priority || routing.priority),
+    priority: requestedPriority,
     status,
     departmentCode: routing.departmentCode,
     departmentName: routing.departmentName,
@@ -167,14 +169,14 @@ export function createIncident(payload) {
             ? 'Assisted report registered with pilgrim consent.'
             : 'Incident submitted without registration.',
       },
-      ...(routing.isEmergency
+      ...(isCriticalIncident
         ? [
             {
               previousStatus: 'SUBMITTED',
               newStatus: 'ESCALATED',
               timestamp,
               actor: 'Priority Engine (CRITICAL)',
-              remarks: 'Immediate emergency escalation to Coordinator & Medical Desk.',
+              remarks: 'Immediate emergency escalation to Coordinator & Life-Safety Desk.',
             },
           ]
         : []),
@@ -185,8 +187,8 @@ export function createIncident(payload) {
   saveMyToken(newIncident)
 
   createNotification({
-    type: routing.isEmergency ? 'INCIDENT_ESCALATED' : 'NEW_INCIDENT',
-    title: routing.isEmergency
+    type: isCriticalIncident ? 'INCIDENT_ESCALATED' : 'NEW_INCIDENT',
+    title: isCriticalIncident
       ? `Critical Alert: ${incidentCode}`
       : `New Incident: ${incidentCode}`,
     message: `${newIncident.ghatName} • ${newIncident.facilityName}`,

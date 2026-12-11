@@ -192,7 +192,7 @@ export function AppHeader() {
     {
       to: '/admin',
       label: text.nav.qrManager,
-      roleBadge: 'COORDINATOR',
+      roleBadge: 'QR TOOL',
       icon: QrCode,
     },
     {

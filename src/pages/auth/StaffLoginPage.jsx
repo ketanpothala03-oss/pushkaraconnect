@@ -77,36 +77,48 @@ export function StaffLoginPage({ requiredRoles = [] }) {
             const active = selectedId === profile.id
             const recommended = requiredRoles.includes(profile.role)
             return (
-              <button
+              <div
                 key={profile.id}
-                type="button"
-                onClick={() => setSelectedId(profile.id)}
-                className={`rounded-2xl border-2 p-4 text-left transition ${
+                className={`flex flex-col justify-between rounded-2xl border-2 p-4 text-left transition ${
                   active
                     ? 'border-[#0f5e59] bg-teal-50 ring-2 ring-teal-200'
                     : 'border-stone-200 bg-stone-50 hover:border-stone-400'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="rounded-lg bg-stone-900 px-2 py-0.5 text-[11px] font-black text-white">
-                    {profile.role}
-                  </span>
-                  {recommended && (
-                    <span className="text-[11px] font-black text-teal-800">
-                      Required for this screen
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(profile.id)}
+                  className="text-left"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="rounded-lg bg-stone-900 px-2 py-0.5 text-[11px] font-black text-white">
+                      {profile.role}
                     </span>
-                  )}
-                </div>
-                <div className="mt-2 text-base font-black text-stone-950">
-                  {profile.name}
-                </div>
-                <div className="text-xs font-semibold text-stone-700">
-                  {profile.departmentName}
-                </div>
-                <div className="mt-1 text-[11px] text-stone-500">
-                  {profile.assignedScope}
-                </div>
-              </button>
+                    {recommended && (
+                      <span className="text-[11px] font-black text-teal-800">
+                        Required for this screen
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-2 text-base font-black text-stone-950">
+                    {profile.name}
+                  </div>
+                  <div className="text-xs font-semibold text-stone-700">
+                    {profile.departmentName}
+                  </div>
+                  <div className="mt-1 text-[11px] text-stone-500">
+                    {profile.assignedScope}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSignIn(profile.id)}
+                  className="mt-3 flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#0f5e59] px-3 py-1.5 text-xs font-black text-white hover:bg-[#0b4743]"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>Instant Sign In as {profile.role}</span>
+                </button>
+              </div>
             )
           })}
         </div>

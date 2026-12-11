@@ -41,9 +41,7 @@ function AppLayout() {
   const isProtectedRoute =
     location.pathname.startsWith('/operations') ||
     location.pathname.startsWith('/supervisor') ||
-    location.pathname.startsWith('/worker') ||
-    location.pathname.startsWith('/admin') ||
-    location.pathname.startsWith('/qr-generator')
+    location.pathname.startsWith('/worker')
   const screenKey = isProtectedRoute && !currentUser ? 'login' : resolvedScreenKey
 
   const lastAnnouncementSigRef = useRef('')
@@ -133,14 +131,7 @@ function AppLayout() {
               </RoleGuard>
             }
           />
-          <Route
-            path="/admin"
-            element={
-              <RoleGuard allowedRoles={[ROLES.COORDINATOR]}>
-                <AdminDirectoryPage />
-              </RoleGuard>
-            }
-          />
+          <Route path="/admin" element={<AdminDirectoryPage />} />
           <Route path="*" element={<PublicHomePage />} />
         </Routes>
       </main>

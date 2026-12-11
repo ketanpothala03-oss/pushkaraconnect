@@ -5,6 +5,7 @@ import { useAppState } from '../../hooks/useAppState'
 import { KPISummaryGrid } from '../../components/dashboard/KPISummaryGrid'
 import { IncidentDetailDrawer } from '../../components/dashboard/IncidentDetailDrawer'
 import { AnalyticsSummary } from '../../components/dashboard/AnalyticsSummary'
+import { AiWorkSegregationPanel } from '../../components/dashboard/AiWorkSegregationPanel'
 import { DestinationSupervisorPanel } from '../../components/dashboard/DestinationSupervisorPanel'
 import { FeedbackManagementSection } from '../../components/dashboard/FeedbackManagementSection'
 import { GhatLeafletMap } from '../../components/map/GhatLeafletMap'
@@ -13,6 +14,7 @@ import { NotificationCenter } from '../../components/common/NotificationCenter'
 import { StatusBadge, PriorityBadge } from '../../components/common/StatusBadge'
 import { getCategoryCopy } from '../../utils/i18n'
 import { normalizePriority } from '../../utils/routingRules'
+import { classifyLifeSafetySignal, sortIncidentsByWorkPriority } from '../../utils/workSegregation'
 import { analyzePredictiveHotspots } from '../../utils/predictiveHotspots'
 import { logoutUser } from '../../services/authService'
 import {
@@ -46,6 +48,7 @@ export function OperationsDashboardPage() {
   const [searchGhat, setSearchGhat] = useState('')
   const [showQrGenerator, setShowQrGenerator] = useState(false)
   const [showMapHeatmap, setShowMapHeatmap] = useState(true)
+  const [sortByPriority, setSortByPriority] = useState(true)
 
   const actorName = currentUser?.name || 'District Coordinator'
 
@@ -56,7 +59,7 @@ export function OperationsDashboardPage() {
 
   const filteredIncidents = useMemo(() => {
     const q = searchGhat.trim().toLowerCase()
-    return incidents.filter((inc) => {
+    const matched = incidents.filter((inc) => {
       if (statusFilter !== 'ALL' && inc.status !== statusFilter) return false
       if (priorityFilter !== 'ALL' && normalizePriority(inc.priority) !== priorityFilter) {
         return false
@@ -71,7 +74,8 @@ export function OperationsDashboardPage() {
       }
       return true
     })
-  }, [incidents, statusFilter, priorityFilter, searchGhat])
+    return sortByPriority ? sortIncidentsByWorkPriority(matched) : matched
+  }, [incidents, statusFilter, priorityFilter, searchGhat, sortByPriority])
 
   const selectedIncident =
     incidents.find((i) => i.id === selectedId) || filteredIncidents[0] || null
@@ -230,6 +234,13 @@ export function OperationsDashboardPage() {
 
       <KPISummaryGrid incidents={incidents} />
 
+      {/* AI Work Priority Segregation (Missing Child & Medical Emergencies Solved 1st) */}
+      <AiWorkSegregationPanel
+        incidents={incidents}
+        onSelectIncident={(inc) => setSelectedId(inc.id)}
+        onApplyPriority={handleChangePriority}
+      />
+
       {/* Search & Filter Chips (No crowded dropdowns) */}
       <div className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4">
         <input
@@ -324,13 +335,27 @@ export function OperationsDashboardPage() {
       {/* Split Live Incident Feed + Coordinator Detail Drawer */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="space-y-2.5 lg:col-span-5">
-          <h2 className="text-lg font-black text-stone-950">
-            Live Incident Feed ({filteredIncidents.length})
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-black text-stone-950">
+              Live Incident Feed ({filteredIncidents.length})
+            </h2>
+            <button
+              type="button"
+              onClick={() => setSortByPriority((v) => !v)}
+              className={`rounded-xl border px-3 py-1 text-xs font-extrabold ${
+                sortByPriority
+                  ? 'border-red-400 bg-red-50 text-red-950'
+                  : 'border-stone-300 bg-white text-stone-700'
+              }`}
+            >
+              {sortByPriority ? 'Order: AI Solve 1st' : 'Order: Latest Time'}
+            </button>
+          </div>
           <div className="space-y-2.5 max-h-[680px] overflow-y-auto pr-1">
-            {filteredIncidents.map((inc) => {
+            {filteredIncidents.map((inc, idx) => {
               const active = selectedIncident?.id === inc.id
               const copy = getCategoryCopy(inc.category, language)
+              const safety = classifyLifeSafetySignal(inc)
               return (
                 <button
                   key={inc.id}
@@ -339,14 +364,24 @@ export function OperationsDashboardPage() {
                   className={`w-full rounded-2xl border-2 p-4 text-left transition ${
                     active
                       ? 'border-teal-700 bg-teal-50 ring-2 ring-teal-300'
-                      : 'border-stone-200 bg-white hover:border-stone-400'
+                      : safety.isLifeSafety
+                        ? 'border-red-300 bg-red-50/40 hover:border-red-500'
+                        : 'border-stone-200 bg-white hover:border-stone-400'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="text-xs font-extrabold text-stone-500">
+                      {sortByPriority ? `#${idx + 1} • ` : ''}
                       {inc.incidentCode} • {inc.ghatCode}
                     </span>
-                    <PriorityBadge priority={inc.priority} />
+                    <div className="flex items-center gap-1.5">
+                      {safety.isLifeSafety && (
+                        <span className="rounded bg-red-700 px-1.5 py-0.5 text-[10px] font-black text-white">
+                          {safety.isMissingChild ? 'MISSING CHILD #1' : 'SOLVE 1ST'}
+                        </span>
+                      )}
+                      <PriorityBadge priority={inc.priority} />
+                    </div>
                   </div>
                   <div className="mt-1 text-base font-black text-stone-950">
                     {copy.title}
