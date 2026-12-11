@@ -4,18 +4,25 @@
  * Never runs network calls during Node unit tests (typeof window === 'undefined').
  */
 
+import { getAuthToken } from './authService.js'
+
 export function canUseBackendApi() {
   return typeof window !== 'undefined' && typeof fetch === 'function'
 }
 
 async function apiJson(path, options = {}) {
   if (!canUseBackendApi()) return null
+  const token = getAuthToken()
+  const headers = {
+    'Content-Type': 'application/json',
+    ...options.headers,
+  }
+  if (token && !headers.Authorization) {
+    headers.Authorization = `Bearer ${token}`
+  }
   const response = await fetch(path, {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
+    headers,
   })
   if (!response.ok) {
     const body = await response.json().catch(() => ({}))

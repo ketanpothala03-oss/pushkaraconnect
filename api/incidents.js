@@ -9,6 +9,7 @@ import { normalizePriority, suggestRoutingForCategory } from '../src/utils/routi
 import { sanitizeTextInput } from '../src/utils/qrParser.js'
 import { classifyLifeSafetySignal } from '../src/utils/workSegregation.js'
 import { getJson, isBlobConfigured, listJsonPrefix, putJson } from './_lib/blobStore.js'
+import { verifyAuthorityRequest } from './_lib/authToken.js'
 
 const INCIDENTS_PREFIX = 'db/incidents/'
 const ASSIGNMENTS_KEY = 'db/meta/assignments.json'
@@ -122,6 +123,11 @@ export default {
           }
           metric('incidents.operations', 1, { method: 'GET_TRACK', outcome: 'success' })
           return Response.json({ ok: true, incident: match })
+        }
+
+        const auth = verifyAuthorityRequest(request, ['COORDINATOR', 'SUPERVISOR', 'WORKER'])
+        if (!auth.ok) {
+          return Response.json({ error: auth.error }, { status: auth.status })
         }
 
         const [destinationSupervisors, workers, supervisors, notifications] = await Promise.all([
@@ -265,6 +271,10 @@ export default {
       }
 
       if (request.method === 'PATCH') {
+        const auth = verifyAuthorityRequest(request, ['COORDINATOR', 'SUPERVISOR', 'WORKER'])
+        if (!auth.ok) {
+          return Response.json({ error: auth.error }, { status: auth.status })
+        }
         const body = await request.json().catch(() => ({}))
         const action = sanitizeTextInput(body?.action || '', 48)
 
@@ -296,6 +306,9 @@ export default {
         }
 
         if (action === 'upsert_destination_supervisor') {
+          if (auth.user.role !== 'COORDINATOR') {
+            return Response.json({ error: 'Coordinator authority required.' }, { status: 403 })
+          }
           const assignment = body?.assignment
           const key = sanitizeTextInput(assignment?.destinationCode || '', 24).toUpperCase()
           if (!key || !assignment?.supervisorId) {
@@ -308,6 +321,9 @@ export default {
         }
 
         if (action === 'remove_destination_supervisor') {
+          if (auth.user.role !== 'COORDINATOR') {
+            return Response.json({ error: 'Coordinator authority required.' }, { status: 403 })
+          }
           const key = sanitizeTextInput(body?.destinationCode || '', 24).toUpperCase()
           const current = (await getJson(ASSIGNMENTS_KEY)) || buildInitialDestinationAssignments()
           const next = { ...current }

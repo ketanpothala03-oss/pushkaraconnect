@@ -20,7 +20,7 @@ import {
   subscribeRealtime,
 } from '../services/notificationService'
 import { remoteFetchFeedback, remoteFetchIncidentsPayload } from '../services/backendSync'
-import { getCurrentUser } from '../services/authService'
+import { getCurrentUser, hasRoleAccess, ROLES } from '../services/authService'
 import { useScreenReader } from './useScreenReader'
 import { useOfflineQueue } from './useOfflineQueue'
 import { getUiText } from '../utils/i18n'
@@ -82,9 +82,16 @@ export function AppStateProvider({ children }) {
 
   const syncAllFromServer = useCallback(async () => {
     try {
+      const user = getCurrentUser()
+      const canOps =
+        Boolean(user?.token) &&
+        hasRoleAccess(user, [ROLES.COORDINATOR, ROLES.SUPERVISOR, ROLES.WORKER])
+      const canFeedback =
+        Boolean(user?.token) && hasRoleAccess(user, [ROLES.COORDINATOR, ROLES.SUPERVISOR])
+
       const [incPayload, fbPayload] = await Promise.all([
-        remoteFetchIncidentsPayload().catch(() => null),
-        remoteFetchFeedback().catch(() => null),
+        canOps ? remoteFetchIncidentsPayload().catch(() => null) : Promise.resolve(null),
+        canFeedback ? remoteFetchFeedback().catch(() => null) : Promise.resolve(null),
         syncQrRegistryFromServer().catch(() => null),
       ])
       if (incPayload?.ok) {
@@ -113,7 +120,7 @@ export function AppStateProvider({ children }) {
       }
     }, 25000)
     return () => window.clearInterval(timer)
-  }, [syncAllFromServer])
+  }, [syncAllFromServer, currentUser?.token])
 
   const offlineQueue = useOfflineQueue(submitIncidentOnline)
 

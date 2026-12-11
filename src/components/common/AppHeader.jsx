@@ -9,6 +9,8 @@ import {
   HelpCircle,
   Home,
   KeyRound,
+  Lock,
+  LogOut,
   Map,
   MapPin,
   Menu,
@@ -19,9 +21,10 @@ import {
   X,
 } from 'lucide-react'
 import { useAppState } from '../../hooks/useAppState'
+import { hasRoleAccess, logoutUser, ROLES } from '../../services/authService'
 
 export function AppHeader() {
-  const { text, resolvedGhat, currentUser, screenReader } = useAppState()
+  const { text, resolvedGhat, currentUser, refreshAll, screenReader } = useAppState()
   const location = useLocation()
   const navigate = useNavigate()
   const drawerId = useId()
@@ -170,36 +173,48 @@ export function AppHeader() {
     { to: '/emergency', label: text.nav.emergency, icon: AlertOctagon, urgent: true },
   ]
 
-  const staffLinks = [
+  const allControllerLinks = [
     {
       to: '/operations',
       label: text.nav.operations,
       roleBadge: 'COORDINATOR',
+      roles: [ROLES.COORDINATOR],
       icon: Radio,
     },
     {
       to: '/supervisor',
       label: text.nav.supervisor,
       roleBadge: 'SUPERVISOR',
+      roles: [ROLES.SUPERVISOR, ROLES.COORDINATOR],
       icon: ClipboardCheck,
     },
     {
       to: '/worker',
       label: text.nav.worker,
       roleBadge: 'WORKER',
+      roles: [ROLES.WORKER, ROLES.SUPERVISOR, ROLES.COORDINATOR],
       icon: HardHat,
     },
     {
       to: '/admin',
       label: text.nav.qrManager,
-      roleBadge: 'QR TOOL',
+      roleBadge: 'COORDINATOR',
+      roles: [ROLES.COORDINATOR, ROLES.SUPERVISOR],
       icon: QrCode,
     },
+  ]
+
+  const permittedControllerLinks = currentUser
+    ? allControllerLinks.filter((item) => hasRoleAccess(currentUser, item.roles))
+    : []
+
+  const staffLinks = [
+    ...permittedControllerLinks,
     {
       to: '/login',
-      label: currentUser ? `${currentUser.name}` : text.nav.staffLogin,
-      roleBadge: currentUser ? currentUser.role : 'AUTH',
-      icon: KeyRound,
+      label: currentUser ? `${currentUser.name}` : 'Authority Login',
+      roleBadge: currentUser ? currentUser.role : 'RESTRICTED',
+      icon: currentUser ? KeyRound : Lock,
     },
   ]
 
@@ -446,11 +461,32 @@ export function AppHeader() {
               </ul>
             </div>
 
-            {/* Staff, Coordinator & Supervisor Pages */}
+            {/* Authority Controller Portal (Restricted to signed-in staff; anonymous users see only Authority Login) */}
             <div className="space-y-2 border-t-2 border-amber-200/80 pt-4">
-              <div className="px-2 text-xs font-black uppercase tracking-wider text-[#9a3412]">
-                {text.nav.staffSection}
+              <div className="flex items-center justify-between px-2">
+                <div className="text-xs font-black uppercase tracking-wider text-[#9a3412]">
+                  {text.nav.staffSection}
+                </div>
+                {currentUser && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      logoutUser()
+                      refreshAll()
+                      closeDrawer()
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2 py-0.5 text-[10px] font-black text-stone-700 hover:bg-red-50 hover:text-red-900"
+                  >
+                    <LogOut className="h-3 w-3" aria-hidden="true" />
+                    <span>Sign Out</span>
+                  </button>
+                )}
               </div>
+              {!currentUser && (
+                <p className="px-2 text-[11px] font-semibold text-stone-600">
+                  Operations, Supervisor, Worker, and QR Manager desks require Authority authentication.
+                </p>
+              )}
               <ul className="space-y-1.5">
                 {staffLinks.map((item) => {
                   const Icon = item.icon

@@ -2,6 +2,7 @@ import { metric } from '@vercel/functions'
 import { DEMO_QR_LOCATIONS, DISTRICTS } from '../src/utils/mockSeedData.js'
 import { computeLocationCode, sanitizeTextInput } from '../src/utils/qrParser.js'
 import { deleteKey, getJson, isBlobConfigured, listJsonPrefix, putJson } from './_lib/blobStore.js'
+import { verifyAuthorityRequest } from './_lib/authToken.js'
 
 const ENTRIES_PREFIX = 'db/qr/entries/'
 const OVERRIDES_PREFIX = 'db/qr/overrides/'
@@ -74,6 +75,10 @@ export default {
       }
 
       if (request.method === 'POST') {
+        const auth = verifyAuthorityRequest(request, ['COORDINATOR', 'SUPERVISOR'])
+        if (!auth.ok) {
+          return Response.json({ error: auth.error }, { status: auth.status })
+        }
         const body = await request.json().catch(() => ({}))
         const cleanPoint = sanitizeTextInput(body?.reportingPointName || '', 160)
         const cleanGhatCode = normalizeId(body?.ghatCode || '')
@@ -132,6 +137,10 @@ export default {
       }
 
       if (request.method === 'PATCH') {
+        const auth = verifyAuthorityRequest(request, ['COORDINATOR', 'SUPERVISOR'])
+        if (!auth.ok) {
+          return Response.json({ error: auth.error }, { status: auth.status })
+        }
         const body = await request.json().catch(() => ({}))
         const qrIdentifier = normalizeId(body?.qrIdentifier || '')
         if (!qrIdentifier || typeof body?.active !== 'boolean') {
@@ -161,6 +170,10 @@ export default {
       }
 
       if (request.method === 'DELETE') {
+        const auth = verifyAuthorityRequest(request, ['COORDINATOR', 'SUPERVISOR'])
+        if (!auth.ok) {
+          return Response.json({ error: auth.error }, { status: auth.status })
+        }
         const qrIdentifier = normalizeId(url.searchParams.get('id') || '')
         if (!qrIdentifier) {
           return Response.json({ error: 'id query parameter is required.' }, { status: 400 })

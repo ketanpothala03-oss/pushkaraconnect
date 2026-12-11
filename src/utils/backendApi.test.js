@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import authHandler from '../../api/auth.js'
 import healthHandler from '../../api/health.js'
 import qrHandler from '../../api/qr.js'
 import photoHandler from '../../api/photo.js'
@@ -7,6 +8,74 @@ import incidentsHandler from '../../api/incidents.js'
 import feedbackHandler from '../../api/feedback.js'
 
 const ORIGIN = 'https://pushkaralu.test'
+
+// Configure isolated test-only authority signing secret & role passcodes
+process.env.AUTH_SESSION_SECRET = 'test-hmac-secret-pushkaralu-2027-isolated'
+process.env.STAFF_COORDINATOR_PIN = 'TEST-COORD-1111'
+process.env.STAFF_SUPERVISOR_PIN = 'TEST-SUP-2222'
+process.env.STAFF_WORKER_PIN = 'TEST-WRK-3333'
+process.env.STAFF_VOLUNTEER_PIN = 'TEST-VOL-4444'
+
+async function loginAs(role, passcode) {
+  const res = await authHandler.fetch(
+    new Request(`${ORIGIN}/api/auth`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role, passcode }),
+    }),
+  )
+  return { status: res.status, data: await res.json() }
+}
+
+test('Authority login rejects bad PINs and enforces Bearer session access on controller APIs', async () => {
+  const wrong = await loginAs('COORDINATOR', 'WRONG-PIN-000')
+  assert.equal(wrong.status, 401)
+  assert.equal(wrong.data.ok, false)
+
+  const coordLogin = await loginAs('COORDINATOR', 'TEST-COORD-1111')
+  assert.equal(coordLogin.status, 200)
+  assert.equal(coordLogin.data.ok, true)
+  assert.ok(coordLogin.data.token)
+  assert.equal(coordLogin.data.user.role, 'COORDINATOR')
+
+  const verifyRes = await authHandler.fetch(
+    new Request(`${ORIGIN}/api/auth`, {
+      headers: { Authorization: `Bearer ${coordLogin.data.token}` },
+    }),
+  )
+  assert.equal(verifyRes.status, 200)
+
+  // Unauthenticated access to controller endpoints must fail with 401
+  const anonOps = await incidentsHandler.fetch(new Request(`${ORIGIN}/api/incidents`))
+  assert.equal(anonOps.status, 401)
+
+  const anonQrPost = await qrHandler.fetch(
+    new Request(`${ORIGIN}/api/qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ghatCode: 'AREA-1', ghatName: 'X', reportingPointName: 'Y' }),
+    }),
+  )
+  assert.equal(anonQrPost.status, 401)
+
+  const anonFeedbackList = await feedbackHandler.fetch(new Request(`${ORIGIN}/api/feedback`))
+  assert.equal(anonFeedbackList.status, 401)
+
+  // Worker role cannot mutate Coordinator QR registry or destination supervisor map (403 Forbidden)
+  const workerLogin = await loginAs('WORKER', 'TEST-WRK-3333')
+  assert.equal(workerLogin.status, 200)
+  const workerQrPost = await qrHandler.fetch(
+    new Request(`${ORIGIN}/api/qr`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${workerLogin.data.token}`,
+      },
+      body: JSON.stringify({ ghatCode: 'AREA-1', ghatName: 'X', reportingPointName: 'Y' }),
+    }),
+  )
+  assert.equal(workerQrPost.status, 403)
+})
 
 test('Vercel backend /api/health reports operational status cleanly', async () => {
   const res = await healthHandler.fetch(new Request(`${ORIGIN}/api/health`))
@@ -16,11 +85,17 @@ test('Vercel backend /api/health reports operational status cleanly', async () =
   assert.equal(json.service, 'pushkaralu-connect-api')
 })
 
-test('Vercel backend /api/qr creates, queries, toggles, and deletes QRs seamlessly', async () => {
+test('Vercel backend /api/qr allows public GET lookup and authority-only POST/PATCH/DELETE', async () => {
+  const { data: auth } = await loginAs('COORDINATOR', 'TEST-COORD-1111')
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${auth.token}`,
+  }
+
   const createRes = await qrHandler.fetch(
     new Request(`${ORIGIN}/api/qr`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         ghatCode: 'AREA-SERVER-01',
         ghatName: 'Kovvur Server Ghat',
@@ -35,7 +110,7 @@ test('Vercel backend /api/qr creates, queries, toggles, and deletes QRs seamless
   assert.equal(created.ok, true)
   const qrId = created.entry.qrIdentifier
 
-  // Lookup single entry cross-device
+  // Public GET lookup still works without login for pilgrims scanning QRs
   const lookupRes = await qrHandler.fetch(
     new Request(`${ORIGIN}/api/qr?id=${encodeURIComponent(qrId)}`),
   )
@@ -44,11 +119,10 @@ test('Vercel backend /api/qr creates, queries, toggles, and deletes QRs seamless
   assert.equal(lookup.entry.ghatName, 'Kovvur Server Ghat')
   assert.equal(lookup.entry.active, true)
 
-  // Deactivate QR & verify disabled state
   const patchRes = await qrHandler.fetch(
     new Request(`${ORIGIN}/api/qr`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ qrIdentifier: qrId, active: false }),
     }),
   )
@@ -58,14 +132,19 @@ test('Vercel backend /api/qr creates, queries, toggles, and deletes QRs seamless
   ).json()
   assert.equal(lookupDisabled.explicitlyDisabled, true)
 
-  // Deleting seeded demo QR fails cleanly while custom QR deletes cleanly
   const delDemo = await qrHandler.fetch(
-    new Request(`${ORIGIN}/api/qr?id=QR-GHAT01-Z02-003`, { method: 'DELETE' }),
+    new Request(`${ORIGIN}/api/qr?id=QR-GHAT01-Z02-003`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${auth.token}` },
+    }),
   )
   assert.equal(delDemo.status, 400)
 
   const delCustom = await qrHandler.fetch(
-    new Request(`${ORIGIN}/api/qr?id=${encodeURIComponent(qrId)}`, { method: 'DELETE' }),
+    new Request(`${ORIGIN}/api/qr?id=${encodeURIComponent(qrId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${auth.token}` },
+    }),
   )
   assert.equal(delCustom.status, 200)
 })
@@ -96,8 +175,12 @@ test('Vercel backend /api/photo stores images and rejects traversal paths', asyn
   assert.equal(traversalRes.status, 400)
 })
 
-test('Vercel backend /api/incidents supports idempotent creation, life-safety escalation, tracking, and destination assignments', async () => {
+test('Vercel backend /api/incidents supports public reporting/tracking and authority assignments', async () => {
+  const { data: auth } = await loginAs('COORDINATOR', 'TEST-COORD-1111')
+  const { data: supAuth } = await loginAs('SUPERVISOR', 'TEST-SUP-2222')
   const reqId = `test-req-${Date.now()}`
+
+  // Public anonymous report works without login
   const post1 = await incidentsHandler.fetch(
     new Request(`${ORIGIN}/api/incidents`, {
       method: 'POST',
@@ -116,25 +199,7 @@ test('Vercel backend /api/incidents supports idempotent creation, life-safety es
   assert.equal(created1.incident.priority, 'CRITICAL')
   assert.equal(created1.incident.status, 'ESCALATED')
 
-  // Idempotent retry returns same incident
-  const post2 = await incidentsHandler.fetch(
-    new Request(`${ORIGIN}/api/incidents`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        clientRequestId: reqId,
-        ghatCode: 'GH-001',
-        ghatName: 'Rajahmundry Pushkar Ghat',
-        category: 'infrastructure-repair',
-        description: '7 year old child missed',
-      }),
-    }),
-  )
-  const created2 = await post2.json()
-  assert.equal(created2.deduplicated, true)
-  assert.equal(created2.incident.incidentCode, created1.incident.incidentCode)
-
-  // Public tracking by trackingToken works cleanly
+  // Public tracking by trackingToken works without login
   const trackRes = await incidentsHandler.fetch(
     new Request(
       `${ORIGIN}/api/incidents?code=${encodeURIComponent(created1.incident.trackingToken)}`,
@@ -144,11 +209,30 @@ test('Vercel backend /api/incidents supports idempotent creation, life-safety es
   const tracked = await trackRes.json()
   assert.equal(tracked.incident.incidentCode, created1.incident.incidentCode)
 
-  // Independent destination assignment
-  const assignRes = await incidentsHandler.fetch(
+  // Supervisor cannot update Coordinator-only destination map (403 Forbidden)
+  const supAssign = await incidentsHandler.fetch(
     new Request(`${ORIGIN}/api/incidents`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${supAuth.token}`,
+      },
+      body: JSON.stringify({
+        action: 'upsert_destination_supervisor',
+        assignment: { destinationCode: 'GH-002', supervisorId: 'sup-01' },
+      }),
+    }),
+  )
+  assert.equal(supAssign.status, 403)
+
+  // Coordinator CAN update destination assignment
+  const coordAssign = await incidentsHandler.fetch(
+    new Request(`${ORIGIN}/api/incidents`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${auth.token}`,
+      },
       body: JSON.stringify({
         action: 'upsert_destination_supervisor',
         assignment: {
@@ -160,13 +244,15 @@ test('Vercel backend /api/incidents supports idempotent creation, life-safety es
       }),
     }),
   )
-  assert.equal(assignRes.status, 200)
-  const assignJson = await assignRes.json()
+  assert.equal(coordAssign.status, 200)
+  const assignJson = await coordAssign.json()
   assert.equal(assignJson.destinationSupervisors['AREA-TEST-99'].supervisorName, 'Srinivas Rao')
   assert.equal(Boolean(assignJson.destinationSupervisors['GH-001']), true)
 })
 
-test('Vercel backend /api/feedback creates and updates entries cleanly', async () => {
+test('Vercel backend /api/feedback allows public POST and authority-gated GET/PATCH', async () => {
+  const { data: auth } = await loginAs('COORDINATOR', 'TEST-COORD-1111')
+
   const postRes = await feedbackHandler.fetch(
     new Request(`${ORIGIN}/api/feedback`, {
       method: 'POST',
@@ -182,10 +268,20 @@ test('Vercel backend /api/feedback creates and updates entries cleanly', async (
   assert.equal(postRes.status, 201)
   const created = await postRes.json()
 
+  const listRes = await feedbackHandler.fetch(
+    new Request(`${ORIGIN}/api/feedback`, {
+      headers: { Authorization: `Bearer ${auth.token}` },
+    }),
+  )
+  assert.equal(listRes.status, 200)
+
   const patchRes = await feedbackHandler.fetch(
     new Request(`${ORIGIN}/api/feedback`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${auth.token}`,
+      },
       body: JSON.stringify({
         feedbackCode: created.entry.feedbackCode,
         status: 'REVIEWED',

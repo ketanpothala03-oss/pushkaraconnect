@@ -7,7 +7,7 @@ import { AppHeader } from './components/common/AppHeader'
 import { OfflineBanner } from './components/common/OfflineBanner'
 import { PilgrimAiHelper } from './components/common/PilgrimAiHelper'
 import { RoleGuard } from './components/common/RoleGuard'
-import { ROLES } from './services/authService'
+import { hasRoleAccess, ROLES } from './services/authService'
 import { PublicHomePage } from './pages/public/PublicHomePage'
 import { QrScannerPage } from './pages/public/QrScannerPage'
 import { ReportIncidentPage } from './pages/public/ReportIncidentPage'
@@ -41,7 +41,9 @@ function AppLayout() {
   const isProtectedRoute =
     location.pathname.startsWith('/operations') ||
     location.pathname.startsWith('/supervisor') ||
-    location.pathname.startsWith('/worker')
+    location.pathname.startsWith('/worker') ||
+    location.pathname.startsWith('/admin') ||
+    location.pathname.startsWith('/qr-generator')
   const screenKey = isProtectedRoute && !currentUser ? 'login' : resolvedScreenKey
 
   const lastAnnouncementSigRef = useRef('')
@@ -102,7 +104,14 @@ function AppLayout() {
           <Route path="/ghat/:qrId" element={<QrLandingPage />} />
           <Route path="/report" element={<ReportIncidentPage />} />
           <Route path="/directory" element={<GhatDirectoryPage />} />
-          <Route path="/qr-generator" element={<Navigate to="/admin" replace />} />
+          <Route
+            path="/qr-generator"
+            element={
+              <RoleGuard allowedRoles={[ROLES.COORDINATOR, ROLES.SUPERVISOR]}>
+                <Navigate to="/admin" replace />
+              </RoleGuard>
+            }
+          />
           <Route path="/track" element={<TrackComplaintPage />} />
           <Route path="/feedback" element={<FeedbackPage />} />
           <Route path="/emergency" element={<EmergencyHelpPage />} />
@@ -131,7 +140,14 @@ function AppLayout() {
               </RoleGuard>
             }
           />
-          <Route path="/admin" element={<AdminDirectoryPage />} />
+          <Route
+            path="/admin"
+            element={
+              <RoleGuard allowedRoles={[ROLES.COORDINATOR, ROLES.SUPERVISOR]}>
+                <AdminDirectoryPage />
+              </RoleGuard>
+            }
+          />
           <Route path="*" element={<PublicHomePage />} />
         </Routes>
       </main>
@@ -213,35 +229,45 @@ function AppLayout() {
               </ul>
             </nav>
 
-            {/* Operations & QR Manager Links */}
+            {/* Operations & Authority Links — gated so ordinary pilgrims see only Authority Sign-In */}
             <nav aria-label="Staff footer links" className="space-y-2 md:col-span-3">
               <div className="text-xs font-black uppercase tracking-wider text-amber-300">
                 {text.nav.staffSection}
               </div>
               <ul className="space-y-2 text-xs font-bold">
-                <li>
-                  <Link to="/operations" className="text-teal-50 hover:text-amber-300 hover:underline">
-                    {text.nav.operations}
-                  </Link>
-                </li>
-                <li>
-                  <Link to="/supervisor" className="text-teal-50 hover:text-amber-300 hover:underline">
-                    {text.nav.supervisor}
-                  </Link>
-                </li>
-                <li>
-                  <Link to="/worker" className="text-teal-50 hover:text-amber-300 hover:underline">
-                    {text.nav.worker}
-                  </Link>
-                </li>
-                <li>
-                  <Link to="/admin" className="text-teal-50 hover:text-amber-300 hover:underline">
-                    {text.nav.qrManager}
-                  </Link>
-                </li>
+                {hasRoleAccess(currentUser, [ROLES.COORDINATOR]) && (
+                  <li>
+                    <Link to="/operations" className="text-teal-50 hover:text-amber-300 hover:underline">
+                      {text.nav.operations}
+                    </Link>
+                  </li>
+                )}
+                {hasRoleAccess(currentUser, [ROLES.SUPERVISOR, ROLES.COORDINATOR]) && (
+                  <li>
+                    <Link to="/supervisor" className="text-teal-50 hover:text-amber-300 hover:underline">
+                      {text.nav.supervisor}
+                    </Link>
+                  </li>
+                )}
+                {hasRoleAccess(currentUser, [ROLES.WORKER, ROLES.SUPERVISOR, ROLES.COORDINATOR]) && (
+                  <li>
+                    <Link to="/worker" className="text-teal-50 hover:text-amber-300 hover:underline">
+                      {text.nav.worker}
+                    </Link>
+                  </li>
+                )}
+                {hasRoleAccess(currentUser, [ROLES.COORDINATOR, ROLES.SUPERVISOR]) && (
+                  <li>
+                    <Link to="/admin" className="text-teal-50 hover:text-amber-300 hover:underline">
+                      {text.nav.qrManager}
+                    </Link>
+                  </li>
+                )}
                 <li>
                   <Link to="/login" className="text-amber-200 hover:text-white hover:underline">
-                    {currentUser ? `${currentUser.name} (${currentUser.role})` : text.nav.staffLogin}
+                    {currentUser
+                      ? `${currentUser.name} (${currentUser.role})`
+                      : 'Authority Staff Login'}
                   </Link>
                 </li>
               </ul>

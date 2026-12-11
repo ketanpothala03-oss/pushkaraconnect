@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { metric } from '@vercel/functions'
 import { sanitizeTextInput } from '../src/utils/qrParser.js'
 import { isBlobConfigured, listJsonPrefix, putJson, getJson } from './_lib/blobStore.js'
+import { verifyAuthorityRequest } from './_lib/authToken.js'
 
 const FEEDBACK_PREFIX = 'db/feedback/'
 const ALLOWED_TYPES = new Set(['SUGGESTION', 'EXPERIENCE', 'COMPLAINT'])
@@ -59,6 +60,10 @@ export default {
   async fetch(request) {
     try {
       if (request.method === 'GET') {
+        const auth = verifyAuthorityRequest(request, ['COORDINATOR', 'SUPERVISOR'])
+        if (!auth.ok) {
+          return Response.json({ error: auth.error }, { status: auth.status })
+        }
         const items = await loadAllFeedback()
         return Response.json({
           ok: true,
@@ -108,6 +113,10 @@ export default {
       }
 
       if (request.method === 'PATCH') {
+        const auth = verifyAuthorityRequest(request, ['COORDINATOR', 'SUPERVISOR'])
+        if (!auth.ok) {
+          return Response.json({ error: auth.error }, { status: auth.status })
+        }
         const body = await request.json().catch(() => ({}))
         const feedbackCode = sanitizeTextInput(body?.feedbackCode || '', 32).toUpperCase()
         if (!feedbackCode) {

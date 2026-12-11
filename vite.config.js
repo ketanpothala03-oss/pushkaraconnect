@@ -3,17 +3,23 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
 function attachApiMiddleware(middlewares, env) {
-  if (env.OPENROUTER_API_KEY && !process.env.OPENROUTER_API_KEY) {
-    process.env.OPENROUTER_API_KEY = env.OPENROUTER_API_KEY
-  }
-  if (env.BLOB_READ_WRITE_TOKEN && !process.env.BLOB_READ_WRITE_TOKEN) {
-    process.env.BLOB_READ_WRITE_TOKEN = env.BLOB_READ_WRITE_TOKEN
-  }
-  if (env.VITE_PUBLIC_APP_URL && !process.env.VITE_PUBLIC_APP_URL) {
-    process.env.VITE_PUBLIC_APP_URL = env.VITE_PUBLIC_APP_URL
+  for (const key of [
+    'OPENROUTER_API_KEY',
+    'BLOB_READ_WRITE_TOKEN',
+    'VITE_PUBLIC_APP_URL',
+    'AUTH_SESSION_SECRET',
+    'STAFF_COORDINATOR_PIN',
+    'STAFF_SUPERVISOR_PIN',
+    'STAFF_WORKER_PIN',
+    'STAFF_VOLUNTEER_PIN',
+  ]) {
+    if (env[key] && !process.env[key]) {
+      process.env[key] = env[key]
+    }
   }
 
   const routeMap = {
+    '/api/auth': () => import('./api/auth.js'),
     '/api/ai-assist': () => import('./api/ai-assist.js'),
     '/api/qr': () => import('./api/qr.js'),
     '/api/incidents': () => import('./api/incidents.js'),
